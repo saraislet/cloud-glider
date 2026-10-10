@@ -104,3 +104,22 @@ class Ec2BakedBootTests(unittest.TestCase):
         result, calls = self.boot(verifier_status=1, script_override=script)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, "")
+
+    def test_actual_inherited_seed_hook_starts_only_after_verification(self):
+        script = textwrap.dedent(
+            (ROOT / "cfn/ec2-seed.yaml").read_text()
+            .split("Fn::Base64: !Sub |\n", 1)[1]
+            .split("\n        - !Ref AWS::NoValue", 1)[0]
+        ).replace("${CycleConfiguration}", "{}")
+        self.assertTrue(script.startswith("#cloud-boothook\n#!/bin/bash"))
+        self.assertLess(script.index("mv /etc/cloud-glider/bootstrap.json.pending"),
+                        script.index("--context user_data"))
+        for manifest, status in ((True, 0), (False, 0), (True, 1)):
+            with self.subTest(manifest=manifest, status=status):
+                result, calls = self.boot(manifest, status, script)
+                if manifest and not status:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(calls.strip(), "start --no-block cloud-glider.service")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(calls, "")

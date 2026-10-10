@@ -79,5 +79,5 @@ No AWS mutation, AMI build, deployment, trial, push or merge was performed.
 The initial seed-only candidate was found incomplete for inherited successors:
 `FamilySdkGateway.child_request` supplies its own user data. The corrected release
 must bake the reviewed `inherited.user_data` boothook change as well as the unit,
-and boot-order validation must exercise both actual generated scripts. No Python
+and boot-order validation must exercise the actual launch-template, inherited seed, and successor scripts. No Python
 startup/read-overlap changes from the other candidate are included.
