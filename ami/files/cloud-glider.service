@@ -1,6 +1,6 @@
 [Unit]
 Description=Cloud Glider propagation daemon
-After=network-online.target
+After=network-online.target cloud-init.service
 Wants=network-online.target
 ConditionPathExists=/etc/cloud-glider/bootstrap.json
 

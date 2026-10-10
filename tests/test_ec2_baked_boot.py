@@ -72,7 +72,7 @@ class Ec2BakedBootTests(unittest.TestCase):
     def test_baked_startup_uses_existing_service_without_download_or_extract(self):
         result, calls = self.boot()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls.strip(), "enable --now cloud-glider.service")
+        self.assertEqual(calls.strip(), "start --no-block cloud-glider.service")
 
     def test_missing_or_failed_image_verification_never_starts_service(self):
         for manifest, status in ((False, 0), (True, 1)):
@@ -80,3 +80,13 @@ class Ec2BakedBootTests(unittest.TestCase):
                 result, calls = self.boot(manifest, status)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, "")
+
+    def test_early_hook_preserves_network_and_config_ordering(self):
+        template = (ROOT / "cfn/launch-template.yaml").read_text()
+        self.assertIn("#cloud-boothook\n            #!/bin/bash", template)
+        self.assertLess(template.index("mv /etc/cloud-glider/bootstrap.json.pending"),
+                        template.index("--context user_data"))
+        unit = (ROOT / "ami/files/cloud-glider.service").read_text()
+        self.assertIn("After=network-online.target cloud-init.service", unit)
+        self.assertIn("Wants=network-online.target", unit)
+        self.assertIn("--context service_pre", unit)
