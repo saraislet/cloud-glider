@@ -89,11 +89,11 @@ class FamilySdkTests(unittest.TestCase):
     def test_botocore_encodes_user_data_exactly_once(self):
         from cloud_glider.inherited import specification
         request = self.gateway.child_request(specification(self.cfg, "r0", self.cfg.instance_id, "handoff-r0"))
-        self.assertTrue(request["UserData"].startswith("#!/bin/bash"))
+        self.assertTrue(request["UserData"].startswith("#cloud-boothook\n#!/bin/bash"))
         client = self.gateway._clients["ec2"]
         model = client.meta.service_model.operation_model("RunInstances")
         client.meta.events.emit("before-parameter-build.ec2.RunInstances", params=request, model=model, context={})
-        self.assertTrue(base64.b64decode(request["UserData"]).decode().startswith("#!/bin/bash"))
+        self.assertTrue(base64.b64decode(request["UserData"]).decode().startswith("#cloud-boothook\n#!/bin/bash"))
 
     def test_lost_launch_response_never_blindly_resubmits(self):
         from cloud_glider.inherited import specification

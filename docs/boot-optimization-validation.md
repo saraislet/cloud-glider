@@ -75,3 +75,9 @@ installer shell syntax and diff whitespace checks passed. This is workstation
 verification. Native systemd ordering, target cloud-init version behavior, ARM64
 cold boot, release deployment and propagation failure paths remain untested here.
 No AWS mutation, AMI build, deployment, trial, push or merge was performed.
+
+The initial seed-only candidate was found incomplete for inherited successors:
+`FamilySdkGateway.child_request` supplies its own user data. The corrected release
+must bake the reviewed `inherited.user_data` boothook change as well as the unit,
+and boot-order validation must exercise both actual generated scripts. No Python
+startup/read-overlap changes from the other candidate are included.

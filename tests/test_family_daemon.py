@@ -229,6 +229,9 @@ class FamilyDaemonTests(unittest.TestCase):
     def test_user_data_contains_inherited_envelope_and_no_operator_config_fetch(self):
         cfg = family_config()
         startup = user_data(cfg)
+        self.assertTrue(startup.startswith("#cloud-boothook\n#!/bin/bash"))
+        self.assertIn("systemctl start --no-block cloud-glider.service", startup)
+        self.assertLess(startup.index("mv /etc/cloud-glider/bootstrap.json.pending"), startup.index("--context user_data"))
         self.assertIn("--context user_data", startup)
         raw = json.loads(startup.split("<<'JSON'\n")[1].split("\nJSON")[0])
         self.assertEqual(raw["inherited_configuration"], cfg.inherited_configuration)

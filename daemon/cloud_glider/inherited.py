@@ -91,16 +91,18 @@ def user_data(config) -> str:
                  "handoff_token", "launch_template_id", "launch_template_version", "node_path"):
         raw.pop(name)
     raw["propagation_backend"] = "ec2"
-    text = """#!/bin/bash
+    text = """#cloud-boothook
+#!/bin/bash
 set -euo pipefail
 test "$(uname -m)" = aarch64
 install -d -m 0750 /etc/cloud-glider /var/lib/cloud-glider
-cat >/etc/cloud-glider/bootstrap.json <<'JSON'
+cat >/etc/cloud-glider/bootstrap.json.pending <<'JSON'
 """ + json.dumps(raw, sort_keys=True, separators=(",", ":")) + """
 JSON
-chmod 0640 /etc/cloud-glider/bootstrap.json
+chmod 0640 /etc/cloud-glider/bootstrap.json.pending
+mv /etc/cloud-glider/bootstrap.json.pending /etc/cloud-glider/bootstrap.json
 /usr/bin/python3 /usr/local/lib/cloud-glider/verify_image.py --config /etc/cloud-glider/bootstrap.json --context user_data
-systemctl enable --now cloud-glider.service
+systemctl start --no-block cloud-glider.service
 """
     if len(text.encode()) > 16384:
         raise ValueError("inherited startup exceeds EC2 user data limit")
