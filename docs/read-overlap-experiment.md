@@ -8,7 +8,9 @@ The deterministic archive includes both shared modules.
 
 `--overlap-validation-reads` is opt-in and rejected before SDK construction for
 CloudFormation and timing-smoke modes. This candidate's immutable baked service
-explicitly selects it. It overlaps only launch-template verification (including
+explicitly selects it through `CLOUD_GLIDER_OVERLAP_VALIDATION_READS=1`,
+which only affects EC2 lifecycle mode and preserves CloudFormation/timing-smoke
+compatibility. It overlaps only launch-template verification (including
 fresh approved-image checks) with an exact self-instance read. Both workers join
 before identity validation; template errors take precedence, and scope exit
 drains outstanding reads. SDK timeouts remain unchanged. No controls, ownership,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
 import time
@@ -44,6 +45,10 @@ def main() -> int:
     )
     if args.overlap_validation_reads and (backend != "ec2" or args.timing_smoke):
         parser.error("--overlap-validation-reads requires EC2 lifecycle mode")
+    overlap_reads = args.overlap_validation_reads or (
+        backend == "ec2" and not args.timing_smoke
+        and os.environ.get("CLOUD_GLIDER_OVERLAP_VALIDATION_READS") == "1"
+    )
     if backend == "ec2":
         with span("runtime_imports"), span("ec2_runtime_imports"):
             from cloud_glider.ec2_daemon import Ec2Daemon, Ec2DaemonConfig
@@ -58,9 +63,9 @@ def main() -> int:
             "sdk_initialization", generation=config.generation, request_id=config.request_id
         ):
             if config.inherited_configuration is not None:
-                gateway = FamilySdkGateway(config, overlap_validation_reads=args.overlap_validation_reads)
+                gateway = FamilySdkGateway(config, overlap_validation_reads=overlap_reads)
             else:
-                gateway = Ec2SdkGateway(config, overlap_validation_reads=args.overlap_validation_reads)
+                gateway = Ec2SdkGateway(config, overlap_validation_reads=overlap_reads)
         daemon_type = FamilyDaemon if config.inherited_configuration is not None else Ec2Daemon
     elif backend == "cloudformation":
         with span("runtime_imports"):
@@ -87,7 +92,7 @@ def main() -> int:
                 gateway._call("ec2", "describe_instances", InstanceIds=[gateway.instance_id])
             emit("phase_timing", phase="collector_smoke", outcome="PASSED", duration_seconds=0)
             return 0
-        options = {"overlap_validation_reads": args.overlap_validation_reads} if backend == "ec2" and config.inherited_configuration is None else {}
+        options = {"overlap_validation_reads": overlap_reads} if backend == "ec2" and config.inherited_configuration is None else {}
         return daemon_type(config, gateway, **options).run()
     finally:
         gateway.close()

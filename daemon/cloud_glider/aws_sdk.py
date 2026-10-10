@@ -391,4 +391,3 @@ class AwsSdkGateway(SdkGateway):
             RoleARN=role_arn,
             ClientRequestToken=token,
         )
-
