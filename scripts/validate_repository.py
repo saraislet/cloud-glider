@@ -73,7 +73,7 @@ def main() -> int:
     initializer = initializer_path.read_text()
     clear_hold = clear_hold_path.read_text()
     daemon = daemon_path.read_text()
-    gateway = gateway_path.read_text()
+    gateway = gateway_path.read_text() + (ROOT / "daemon/cloud_glider/sdk_common.py").read_text()
     builder = builder_path.read_text()
 
     for marker in (

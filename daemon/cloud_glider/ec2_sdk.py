@@ -7,9 +7,10 @@ import re
 from typing import Any
 import boto3
 from botocore.config import Config
-from .daemon import SafetyViolation, TransientFailure
-from .timing import emit
-from .aws_sdk import AwsSdkGateway, _av, _ddb_item, _imds
+from .errors import SafetyViolation, TransientFailure
+from .timing import emit, span
+from concurrent.futures import ThreadPoolExecutor
+from .sdk_common import SdkGateway, _av, _ddb_item, _imds
 
 
 def _filter(value):
@@ -17,8 +18,9 @@ def _filter(value):
     return {"Name": name.removeprefix("Name="), "Values": values.split(",")}
 
 
-class Ec2SdkGateway(AwsSdkGateway):
-    def __init__(self, config, *, session=None):
+class Ec2SdkGateway(SdkGateway):
+    def __init__(self, config, *, session=None, overlap_validation_reads=False):
+        self.overlap_validation_reads = overlap_validation_reads
         super().__init__(
             config,
             session=session,
@@ -32,6 +34,25 @@ class Ec2SdkGateway(AwsSdkGateway):
             ),
         )
         self._template_data = None
+
+    def _validated_self_instance(self, control: dict) -> dict | None:
+        """Join exactly two reads before using template state or instance data.
+
+        Clients are initialized before this scope. Only template validation writes
+        gateway template state; instance description does not consume that state.
+        Scope exit drains both reads even on failure. SDK request timeouts apply;
+        Python futures do not cancel in-flight network requests.
+        """
+        mode = "overlap" if self.overlap_validation_reads else "serial"
+        with span("self_validation_reads_" + mode):
+            if not self.overlap_validation_reads:
+                self.verify_launch_template(control)
+                return self.describe_instance(self.instance_id)
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="glider-read") as pool:
+                template = pool.submit(self.verify_launch_template, control)
+                instance = pool.submit(self.describe_instance, self.instance_id)
+                template.result()  # Preserve serial template-error precedence.
+                return instance.result()
 
     def check_capacity(self, max_live_generations: int) -> None:
         instances = self._pages(

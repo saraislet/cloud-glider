@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 
-from .daemon import SafetyViolation
+from .errors import SafetyViolation
 
 
 def digest(value: dict) -> str:

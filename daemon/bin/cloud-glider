@@ -18,9 +18,6 @@ from cloud_glider.timing import emit, span, configure_export, close_export  # no
 PROCESS_STARTED = time.monotonic()
 CPU_STARTED = time.process_time()
 emit("boot_timing", phase="entrypoint_started")
-with span("runtime_imports"):
-    from cloud_glider.daemon import Daemon, DaemonConfig
-    from cloud_glider.aws_sdk import AwsSdkGateway
 
 
 def install_termination_handler():
@@ -39,27 +36,36 @@ def main() -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--timing-smoke", action="store_true",
                         help="read-only collector smoke: initialize SDK, inspect self, export timings")
+    parser.add_argument("--overlap-validation-reads", action="store_true",
+                        help="EC2 lifecycle only: overlap template verification and exact self lookup")
     args = parser.parse_args()
     backend = json.loads(Path(args.config).read_text()).get(
         "propagation_backend", "cloudformation"
     )
+    if args.overlap_validation_reads and (backend != "ec2" or args.timing_smoke):
+        parser.error("--overlap-validation-reads requires EC2 lifecycle mode")
     if backend == "ec2":
-        with span("ec2_runtime_imports"):
+        with span("runtime_imports"), span("ec2_runtime_imports"):
             from cloud_glider.ec2_daemon import Ec2Daemon, Ec2DaemonConfig
             from cloud_glider.ec2_sdk import Ec2SdkGateway
 
         config = Ec2DaemonConfig.load(args.config)
+        if config.inherited_configuration is not None:
+            with span("family_runtime_imports"):
+                from cloud_glider.family_daemon import FamilyDaemon
+                from cloud_glider.family_sdk import FamilySdkGateway
         with span(
             "sdk_initialization", generation=config.generation, request_id=config.request_id
         ):
             if config.inherited_configuration is not None:
-                from cloud_glider.family_daemon import FamilyDaemon
-                from cloud_glider.family_sdk import FamilySdkGateway
-                gateway = FamilySdkGateway(config)
+                gateway = FamilySdkGateway(config, overlap_validation_reads=args.overlap_validation_reads)
             else:
-                gateway = Ec2SdkGateway(config)
+                gateway = Ec2SdkGateway(config, overlap_validation_reads=args.overlap_validation_reads)
         daemon_type = FamilyDaemon if config.inherited_configuration is not None else Ec2Daemon
     elif backend == "cloudformation":
+        with span("runtime_imports"):
+            from cloud_glider.daemon import Daemon, DaemonConfig
+            from cloud_glider.aws_sdk import AwsSdkGateway
         config = DaemonConfig.load(args.config)
         with span(
             "sdk_initialization", generation=config.generation, request_id=config.request_id
@@ -81,7 +87,8 @@ def main() -> int:
                 gateway._call("ec2", "describe_instances", InstanceIds=[gateway.instance_id])
             emit("phase_timing", phase="collector_smoke", outcome="PASSED", duration_seconds=0)
             return 0
-        return daemon_type(config, gateway).run()
+        options = {"overlap_validation_reads": args.overlap_validation_reads} if backend == "ec2" and config.inherited_configuration is None else {}
+        return daemon_type(config, gateway, **options).run()
     finally:
         gateway.close()
         started = time.monotonic()

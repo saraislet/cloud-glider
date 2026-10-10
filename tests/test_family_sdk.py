@@ -20,7 +20,7 @@ else:
 class FamilySdkTests(unittest.TestCase):
     def setUp(self):
         self.cfg = family_config()
-        with patch("cloud_glider.aws_sdk._imds", side_effect=[self.cfg.instance_id,
+        with patch("cloud_glider.sdk_common._imds", side_effect=[self.cfg.instance_id,
                    json.dumps({"region": "us-west-2", "accountId": "111122223333"})]):
             self.gateway = FamilySdkGateway(self.cfg, session=boto3.Session(
                 aws_access_key_id="testing", aws_secret_access_key="testing"))

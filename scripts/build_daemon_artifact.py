@@ -19,6 +19,8 @@ SOURCE_FILES = (
     Path("cloud_glider/__init__.py"),
     Path("cloud_glider/daemon.py"),
     Path("cloud_glider/aws_sdk.py"),
+    Path("cloud_glider/sdk_common.py"),
+    Path("cloud_glider/errors.py"),
     Path("cloud_glider/timing.py"),
     Path("cloud_glider/timing_export.py"),
     Path("cloud_glider/ec2_daemon.py"),

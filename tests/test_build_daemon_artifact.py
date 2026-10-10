@@ -49,7 +49,7 @@ class BuildDaemonArtifactTests(unittest.TestCase):
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('"phase": "runtime_imports"', result.stdout)
+            self.assertNotIn('"phase": "runtime_imports"', result.stdout)
 
 
 if __name__ == "__main__":

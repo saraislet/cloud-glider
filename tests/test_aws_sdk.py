@@ -39,7 +39,7 @@ class SdkTests(unittest.TestCase):
             emergency_hold_function_name="cloud-glider-hold",
         )
         with patch(
-            "cloud_glider.aws_sdk._imds",
+            "cloud_glider.sdk_common._imds",
             side_effect=[
                 "i-test",
                 json.dumps({"region": "us-west-2", "accountId": "123456789012"}),
@@ -77,7 +77,7 @@ class SdkTests(unittest.TestCase):
             "RunInstances",
         )
         self.gateway._clients["ec2"] = client
-        with patch("cloud_glider.aws_sdk.emit", side_effect=lambda event, **kw: records.append((event, kw))):
+        with patch("cloud_glider.sdk_common.emit", side_effect=lambda event, **kw: records.append((event, kw))):
             result = self.gateway._call("ec2", "run_instances", allow_failure=True,
                                         DryRun=True, UserData="secret payload")
         self.assertEqual(result["_code"], "DryRunOperation")
@@ -96,10 +96,10 @@ class SdkTests(unittest.TestCase):
         from cloud_glider.timing import emit
         def broken_sink(value):
             raise OSError("sink unavailable")
-        with patch("cloud_glider.aws_sdk.emit", side_effect=lambda event, **kw: emit(event, sink=broken_sink, **kw)):
+        with patch("cloud_glider.sdk_common.emit", side_effect=lambda event, **kw: emit(event, sink=broken_sink, **kw)):
             self.assertEqual(self.gateway._call("ec2", "describe_instances"), {"Reservations": []})
         client.describe_instances.side_effect = EndpointConnectionError(endpoint_url="https://example.invalid")
-        with patch("cloud_glider.aws_sdk.emit", side_effect=lambda event, **kw: records.append(kw)):
+        with patch("cloud_glider.sdk_common.emit", side_effect=lambda event, **kw: records.append(kw)):
             with self.assertRaises(TransientFailure):
                 self.gateway._call("ec2", "describe_instances", allow_failure=True)
         self.assertEqual(records[0]["outcome"], "TRANSPORT_ERROR")
@@ -110,7 +110,7 @@ class SdkTests(unittest.TestCase):
         for interruption in (SystemExit(0), KeyboardInterrupt()):
             records = []
             client.run_instances.side_effect = interruption
-            with patch('cloud_glider.aws_sdk.emit', side_effect=lambda event, **kw: records.append(kw)):
+            with patch('cloud_glider.sdk_common.emit', side_effect=lambda event, **kw: records.append(kw)):
                 with self.assertRaises(type(interruption)) as raised:
                     self.gateway._call('ec2', 'run_instances', allow_failure=True)
             self.assertIs(raised.exception, interruption)
