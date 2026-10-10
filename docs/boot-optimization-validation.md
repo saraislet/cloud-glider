@@ -56,3 +56,22 @@ collects bounded, allowlisted unit properties without user data, credentials or
 logs. Missing tools, unsupported units and timeouts produce unavailable diagnostics
 and cannot turn a failed runtime smoke into a pass. Candidate service removals need
 review of both measured startup impact and their maintenance/recovery role.
+
+The helper is baked and included in the image integrity manifest. Its summary is
+attached to the existing isolated-smoke result, using seven read-only systemctl
+queries with a 0.5-second timeout each (up to 3.5 seconds of diagnostic waiting
+plus process overhead). It runs after runtime smoke assertions, outside generation
+startup measurements. Account for it when comparing total smoke duration.
+A fresh build is required for this helper too. Neither patch is suitable for a
+standalone Launch Template rollout against an unchanged approved image.
+
+## Local verification receipt
+
+On October 9, 2026, the combined candidates passed 479 unittest cases in 11.593
+seconds using the available SDK test environment. The three diagnostics tests also
+passed independently; earlier-start fixtures passed before diagnostics were added.
+Repository safety checks, affected-template cfn-lint, Packer syntax-only validation,
+installer shell syntax and diff whitespace checks passed. This is workstation
+verification. Native systemd ordering, target cloud-init version behavior, ARM64
+cold boot, release deployment and propagation failure paths remain untested here.
+No AWS mutation, AMI build, deployment, trial, push or merge was performed.

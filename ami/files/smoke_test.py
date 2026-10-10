@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, '/usr/local/lib/cloud-glider')
 from verify_image import verify
+from boot_profile import collect
 
 
 def verify_runtime():
@@ -88,7 +89,7 @@ def main():
     free = disk.f_bavail * disk.f_frsize
     assert free >= 384 * 1024**2, 'less than 384 MiB free after boot'
     print(json.dumps({'result': 'CLOUD_GLIDER_AMI_SMOKE_PASS', 'free_bytes': free,
-                      'daemon_sha256': manifest['daemon_sha256'], 'python': platform.python_version(), 'ec2_contract': ec2_result}))
+                      'daemon_sha256': manifest['daemon_sha256'], 'python': platform.python_version(), 'ec2_contract': ec2_result, 'boot_units': collect()}))
 
 
 if __name__ == '__main__':
