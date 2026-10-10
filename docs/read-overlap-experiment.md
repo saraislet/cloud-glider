@@ -46,3 +46,43 @@ listener restoration and a private passing release-verifier receipt. Then
 supported START uses inherited single mode with max_generation=1 (generations
 0 and 1 only); STOP and cleanup require fresh readback. One run establishes
 functionality and observed timing, not causal performance improvement.
+
+## Sandbox receipt, October 9, 2026
+
+The immutable build from source `535798a8b169e66b4857c740b49f065f138c3d72`
+is private AMI `ami-0725f2a730143bced`, deployed through numeric launch-template
+version 17. The isolated guest smoke passed with Python 3.12.3 and the exact
+daemon digest. Builder and smoke resources were independently verified removed.
+The mandatory release gate passed before START and again after cleanup.
+
+Run 25 produced exactly generation 0 and generation 1 in inherited single mode.
+The successor took ownership and reached terminal readiness; the predecessor
+retired. Root launch to successor handoff was 78 seconds, and successor launch
+to handoff was 31 seconds (one-second timestamp resolution). Sampled peak live
+instances was two. Complete strict timing validation accepted 357 records from
+two producers, with no loss, failed API calls or inherited DryRuns.
+
+Root and successor launch-to-Python were 44.531 and 28.886 seconds. Runtime
+imports were 295.267 and 352.671 ms, with separate family imports of 13.503 and
+13.278 ms. SDK initialization was 249.868 and 258.279 ms. The paired validation
+spans were 313.519 and 367.906 ms; observed API overlap was 164.698 and
+248.149 ms. This one run proves functionality and records timings; it does not
+establish a causal startup or whole-hop improvement. The inherited runtime
+has no separate legacy functional-probe span; its self validation, terminal
+readiness and actual handoff provide the functional evidence.
+
+Supported STOP and cleanup completed. Readback confirmed both exact instances
+terminated, their volumes and network interfaces absent, status alarms absent,
+and the seed stack DELETE_COMPLETE. Request 26 completed, generation records
+were removed, CURRENT returned to UNINITIALIZED, HOLD and LOCK were absent,
+and the stable control state was paused with max_generation=1 and binary fanout
+disabled. The normal bootstrap listener remains available.
+
+Owner-only raw receipts remain under `.artifacts/ami`, `.artifacts/release` and
+`.artifacts/trial`; final verification is `final-propagation-ready.json` and
+`cleanup-verified.json`. Source validation passed 545 unit tests plus the
+48-test recovered safety suite. Native CloudFormation validation and the real
+smoke validated WaitCondition.Data without LanguageExtensions; cfn-lint E6101
+was excluded narrowly for this native output because its inferred type is
+inaccurate. Other template validation preserved existing unused-parameter
+warnings. No merge was performed.
