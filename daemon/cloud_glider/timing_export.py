@@ -7,8 +7,8 @@ import threading
 import time
 import uuid
 
-EVENTS = {'boot_timing', 'api_timing', 'phase_timing'}
-FIELDS = {'event', 'phase', 'service', 'operation', 'duration_seconds', 'outcome',
+EVENTS = {'boot_timing', 'api_timing', 'phase_timing', 'family_milestone'}
+FIELDS = {'node_path', 'subject_instance_id', 'event', 'phase', 'service', 'operation', 'duration_seconds', 'outcome',
           'boot_context', 'startup_invocation', 'error_code', 'dry_run', 'timestamp', 'started_at', 'boot_elapsed_seconds', 'ec2_state', 'retiring', 'inspected_instance_id', 'mismatch_fields'}
 
 
@@ -35,6 +35,9 @@ class Exporter:
         self.identity = dict(identity)
         self.producer = uuid.uuid4().hex
         self.queue = queue.Queue(capacity)
+        # Each family emits at most nine distinct milestones per process.
+        # Serialize these on the existing worker, outside the lifecycle thread.
+        self.milestones = queue.Queue(16)
         self.lock = threading.Lock()
         self.max_bytes, self.bytes = max_bytes, 0
         self.accepted = self.dropped = self.uploaded = self.errors = self.upload_retries = 0
@@ -45,6 +48,13 @@ class Exporter:
         self.closed = False
         self.thread = threading.Thread(target=self._run, name='timing-export', daemon=True)
         self.thread.start()
+
+    def milestone(self, record):
+        try:
+            self.milestones.put_nowait(record)
+        except queue.Full:
+            with self.lock:
+                self.dropped += 1
 
     def enqueue(self, raw):
         return self._enqueue(raw)
@@ -112,6 +122,12 @@ class Exporter:
                     self.errors += 1
                     return
             while True:
+                while True:
+                    try:
+                        milestone = self.milestones.get_nowait()
+                    except queue.Empty:
+                        break
+                    self._enqueue(milestone, initialization=True)
                 batch = []
                 deadline = time.monotonic() + self.interval
                 while len(batch) < self.batch_count:
@@ -130,7 +146,7 @@ class Exporter:
                         self.uploaded += len(batch)
                     except Exception:
                         self.errors += 1
-                if self.sealed.is_set() and self.queue.empty():
+                if self.sealed.is_set() and self.queue.empty() and self.milestones.empty():
                     with self.lock:
                         marker = {**self.identity, 'schema_version': 2,
                             'event': 'timing_collection_complete', 'producer_id': self.producer,

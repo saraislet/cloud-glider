@@ -128,3 +128,48 @@ as complete. Lost final receipts can obscure exact losses and bias averages towa
 instances that survived long enough to upload; retain available sequence gaps,
 completion counters and upload errors as evidence. Lifecycle safety requirements
 are unchanged by acceptance of diagnostic loss.
+
+## Offline binary-family report (generations 0–9)
+
+Run `python3 scripts/family_timing_report.py report manifest.json records.json`.
+The output is JSON. Use one run's exported timing records, decoded as a JSON
+array in the same format as the receipt verifier. The manifest contains
+`request_id` (string), `instances` (independent inventory mapping binary paths
+such as `r` and `r01` to EC2 instance IDs), `root_submit_epoch_seconds` from
+the matching bootstrap submission log, and `clock_error_seconds` (a defensible
+upper bound on each endpoint's wall-clock error, including timestamp precision).
+Use null for unknown root submission or clock accuracy. The root boundary is
+submission of the seed stack's CreateStack request. Reconciliation leaves an
+unknown original submission time null. Keep inputs and reports private.
+
+Each interior node queues up to two first launch submissions, successful launch
+returns, and accepted ownership transfers. Each node also records first successful
+readiness publication, and a leaf records its terminal state update. Publication
+and acceptance timestamps are client observations after successful writes.
+Recovery of an already-owned child does not synthesize a fresh acceptance.
+Records carry the exporter identity and the subject path. Detailed kernel and
+cloud-init tracing is optional and remains off. Formatting and uploading new
+daemon milestones run on the existing bounded exporter worker.
+Set `CLOUD_GLIDER_FAMILY_MILESTONES=0` before daemon startup for baseline
+collection with the existing telemetry enabled.
+
+The report includes 1,022 possible hops, 511 paired sibling comparisons and
+512 branches. It takes the earliest observation of each milestone and rejects
+conflicting duplicate record IDs. Per-stage distributions compare each node's
+median within the stage, with both instance and event counts. Repeated SDK calls
+are grouped by operation. Intervals with absent or reversed endpoints are omitted.
+Generation completion requires all expected acceptances (first readiness at the
+root). Branch totals require nine measured hops, with the root's readiness
+starting the first. The end-to-end interval ends at first confirmed LEAF.
+Receipt loss and missing streams remain visible. A pass requires coverage and
+receipt validation; near a limit the clock bound can make a verdict undetermined.
+
+For overhead, use `python3 scripts/family_timing_report.py overhead pairs.json`.
+Supply an array of at least two matched trial pairs. Each pair has `baseline`
+and `instrumented` maps from all 1,022 non-root paths to elapsed hop seconds.
+Measure both arms independently using identical observation boundaries and
+precision. Match image, instance type, placement, workload and observer cadence.
+Hops share ancestors within a run. This is a descriptive comparison across
+the supplied trials. The increase in pooled median must be strictly below 1%
+of baseline median and the increase in nearest-rank p95 strictly below one
+second. Local exporter measurements do not establish production hop overhead.

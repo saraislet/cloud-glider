@@ -10,6 +10,7 @@ from collections import deque
 _exporter = None
 _early = deque(maxlen=128)
 _early_dropped = 0
+_family_milestones_enabled = os.environ.get("CLOUD_GLIDER_FAMILY_MILESTONES", "1") == "1"
 
 def export_record(record):
     global _early_dropped
@@ -62,6 +63,16 @@ def configure_export(config, instance_id, region):
     (Path("/var/lib/cloud-glider") / ("timing-started-" + boot_id + "-" + os.environ.get("INVOCATION_ID", "manual"))).touch(mode=0o600)
     while _early:
         _exporter.enqueue(_early.popleft())
+
+def family_milestone(phase, path, instance_id=None):
+    # Exporter identity supplies run and emitting instance. No local formatting.
+    if _family_milestones_enabled and _exporter is not None:
+        try:
+            _exporter.milestone(dict(event="family_milestone", phase=phase,
+                node_path=path, subject_instance_id=instance_id, timestamp=time.time()))
+        except Exception:
+            pass
+
 
 def close_export(timeout=3):
     if _exporter is not None:

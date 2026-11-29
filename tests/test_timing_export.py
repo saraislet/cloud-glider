@@ -60,6 +60,29 @@ class TimingExportTests(unittest.TestCase):
         self.assertEqual(sink.records[0]['mismatch_fields'], 'subnet_id instance_profile')
         self.assertEqual(sink.records[0]['inspected_instance_id'], 'i-parent')
 
+    def test_milestones_survive_close_and_count_loss_while_sink_blocks(self):
+        release = threading.Event()
+
+        class BlockedSink(Sink):
+            def create_log_stream(self, **kwargs):
+                release.wait(2)
+
+        sink = BlockedSink()
+        exporter = Exporter(sink, "group", "stream", {}, interval=.001)
+        record = dict(event="family_milestone", phase="accept", node_path="r01",
+                      subject_instance_id="i-child", timestamp=123.0)
+        try:
+            for _ in range(512):
+                exporter.milestone(record)
+            self.assertEqual(exporter.milestones.qsize(), 16)
+        finally:
+            release.set()
+        self.assertTrue(exporter.close(1))
+        self.assertEqual(sink.records[-1]["dropped"], 496)
+        self.assertEqual(sink.records[-1]["uploaded"], 16)
+        self.assertFalse(sink.records[-1]["complete"])
+        self.assertEqual(sink.records[0]["node_path"], "r01")
+
     def test_unknown_record_and_oversize_fields_are_not_exported(self):
         self.assertIsNone(sanitize({'event':'terminal_error','reason':'secret'}))
         self.assertNotIn('phase',sanitize({'event':'boot_timing','phase':'a'*1000}))
