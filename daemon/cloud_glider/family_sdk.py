@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from .daemon import SafetyViolation, TransientFailure
 from .aws_sdk import _av, _ddb_item, _item
 from .ec2_sdk import Ec2SdkGateway
+from .timing import family_milestone
 from .inherited import child_paths, specification, user_data, validate
 
 
@@ -19,6 +20,8 @@ class FamilySdkGateway(Ec2SdkGateway):
         self.configuration_sha256 = config.inherited_configuration["sha256"]
         self.first_ready_at = None
         self.confirmed_parent_termination = False
+        self.timed_submissions = set()
+        self.readiness_timed = False
 
     def node_key(self, path, sk="NODE"):
         return {"PK": {"S": "GEN#" + path}, "SK": {"S": sk}}
@@ -173,7 +176,12 @@ class FamilySdkGateway(Ec2SdkGateway):
         return self.submit_child(spec)
 
     def submit_child(self, spec):
-        response = self._call("ec2", "run_instances", allow_failure=True, **self.child_request(spec))
+        request = self.child_request(spec)
+        path = spec["node_path"]
+        if path not in self.timed_submissions:
+            self.timed_submissions.add(path)
+            family_milestone("launch_submit", path)
+        response = self._call("ec2", "run_instances", allow_failure=True, **request)
         if response.get("_code") == "RequestLimitExceeded":
             rejection = [{"Update": {"TableName": self.config.generation_table_name,
                 "Key": self.node_key(spec["node_path"], "SUBMISSION"),
@@ -198,6 +206,7 @@ class FamilySdkGateway(Ec2SdkGateway):
             raise TransientFailure("child launch requires reconciliation: " + response["_code"])
         if len(response.get("Instances", [])) != 1:
             raise TransientFailure("ambiguous child launch response")
+        family_milestone("launch_return", path, response["Instances"][0].get("InstanceId"))
         instance = self._instance(response["Instances"][0])
         self.verify_instance(instance, spec)
         self.record_child(spec, instance)
@@ -224,6 +233,8 @@ class FamilySdkGateway(Ec2SdkGateway):
     def publish_readiness(self, now, has_children):
         if self.first_ready_at is None:
             old = self.get_node_item(self.config.node_path, "STATE")
+            if old.get("instance_id") == self.instance_id and "ready_at" in old:
+                self.readiness_timed = True
             self.first_ready_at = old.get("first_ready_at", old.get("ready_at", int(now))) if old.get("instance_id") == self.instance_id else int(now)
         state = {"PK": "GEN#" + self.config.node_path, "SK": "STATE", "request_id": self.config.request_id,
                  "instance_id": self.instance_id, "configuration_sha256": self.configuration_sha256,
@@ -235,6 +246,10 @@ class FamilySdkGateway(Ec2SdkGateway):
         self.transact([{"Put": {"TableName": self.config.generation_table_name,
             "Item": _ddb_item(state), "ConditionExpression": "attribute_not_exists(PK) OR (instance_id = :instance AND attribute_not_exists(error_code))",
             "ExpressionAttributeValues": {":instance": _av(self.instance_id)}}}])
+
+        if not self.readiness_timed:
+            self.readiness_timed = True
+            family_milestone("ready", self.config.node_path, self.instance_id)
 
     def eligible(self, path, instance_id, now):
         state = self.get_node_item(path, "STATE")
@@ -280,6 +295,7 @@ class FamilySdkGateway(Ec2SdkGateway):
                 "ExpressionAttributeNames": {"#owner": "owner", "#status": "status"},
                 "ExpressionAttributeValues": {":instance": _av(instance_id), ":owner": _av("OWNER"),
                     ":empty": _av(""), ":config": _av(self.configuration_sha256), ":now": _av(int(now))}}}], final=True)
+        family_milestone("accept", spec["node_path"], instance_id)
         return True
 
     def exact_record_check(self, path, sk, record):
@@ -463,3 +479,4 @@ class FamilySdkGateway(Ec2SdkGateway):
             "ExpressionAttributeNames": {"#owner": "owner", "#status": "status"},
             "ExpressionAttributeValues": {":instance": _av(self.instance_id), ":owner": _av("OWNER"),
                 ":leaf": _av("LEAF"), ":now": _av(int(time.time()))}}}])
+        family_milestone("leaf", self.config.node_path, self.instance_id)

@@ -204,14 +204,15 @@ def verify_ec2_template(ec2, control, params):
         require(raw.get(field) == params[param], 'Launch template artifact mismatch: ' + field)
 
 
-def finish(ddb, table, request_id, stack_id):
+def finish(ddb, table, request_id, stack_id, root_submit_epoch_seconds=None):
     ddb.update_item(TableName=table, Key=key('BOOTSTRAP', 'REQUEST'),
         UpdateExpression='SET #s = :submitted, stack_id = :stack',
         ConditionExpression='request_id = :id AND #s = :creating',
         ExpressionAttributeNames={'#s': 'status'},
         ExpressionAttributeValues={':id': {'S': request_id}, ':creating': {'S': 'CREATING'},
             ':submitted': {'S': 'SUBMITTED'}, ':stack': {'S': stack_id}})
-    print(json.dumps({'action': 'BOOTSTRAP_SUBMITTED', 'request_id': request_id, 'stack_id': stack_id}))
+    print(json.dumps({'action': 'BOOTSTRAP_SUBMITTED', 'request_id': request_id, 'stack_id': stack_id,
+                      'root_submit_epoch_seconds': root_submit_epoch_seconds}))
 
 
 def record_bootstrap_submission(ddb, table, request_id, stack_id):
@@ -301,6 +302,7 @@ def process(event_request, ddb, cfn, s3, ec2, env):
     require(fingerprint(fresh[0]) == fingerprint(control), 'Approved control changed before provisioning')
     url = 'https://' + env['ARTIFACT_BUCKET'] + '.s3.us-west-2.amazonaws.com/'
     url += quote(params['TemplateKey'], safe='/') + '?versionId=' + quote(params['TemplateS3VersionId'], safe='')
+    root_submit = time.time()
     result = cfn.create_stack(StackName=name, TemplateURL=url,
         Parameters=[{'ParameterKey': k, 'ParameterValue': v} for k, v in params.items()],
         RoleARN=env['SERVICE_ROLE_ARN'], ClientRequestToken='bootstrap-' + request_id,
@@ -309,7 +311,7 @@ def process(event_request, ddb, cfn, s3, ec2, env):
             'owner': params['Owner'], 'purpose': 'generation-stack', 'bootstrap-request-id': request_id}.items()],
         OnFailure='DO_NOTHING')
     record_bootstrap_submission(ddb, env['GENERATION_TABLE'], request_id, result['StackId'])
-    finish(ddb, table, request_id, result['StackId'])
+    finish(ddb, table, request_id, result['StackId'], root_submit)
     release_submission(ddb, table, request_id)
 
 
