@@ -195,7 +195,8 @@ class GuardrailTests(unittest.TestCase):
                 block = text.split("  " + logical_id + ":\n", 1)[1].split("      AssumeRolePolicyDocument:", 1)[0]
                 expected = "PermissionsBoundary: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/cloud-glider-${Environment}-" + suffix + "-boundary'"
                 self.assertIn(expected, block)
-            self.assertIn("cloudformation:TemplateUrl: !Ref ApprovedGenerationTemplateUrl", text)
+            if filename == "foundation.yaml":
+                self.assertIn("cloudformation:TemplateUrl: !Ref ApprovedGenerationTemplateUrl", text)
         foundation = (ROOT / "cfn/foundation.yaml").read_text()
         self.assertNotIn(".Arn}:log-stream:", foundation)
         hold = foundation.split("- Sid: AssertNoEmergencyHoldAtHandoff", 1)[1].split("- Sid: ReleaseOnlyPropagationLease", 1)[0]
@@ -212,13 +213,13 @@ class GuardrailTests(unittest.TestCase):
         self.assertEqual(self.boundary("Bootstrap", "dynamodb:UpdateItem", TABLE, {"dynamodb:LeadingKeys": ["CONTROL"]}), "allowed")
         self.assertNotEqual(self.boundary("Bootstrap", "dynamodb:DeleteItem", TABLE, {"dynamodb:LeadingKeys": ["HOLD"]}), "allowed")
         tags = {"cloudformation:RoleARN": GENERATION, "aws:ResourceTag/project": "cloud-glider", "aws:ResourceTag/environment": "sandbox", "aws:ResourceTag/purpose": "generation-stack"}
-        self.assertEqual(self.boundary("Bootstrap", "cloudformation:DeleteStack", STACK, tags), "allowed")
+        self.assertNotEqual(self.boundary("Bootstrap", "cloudformation:DeleteStack", STACK, tags), "allowed")
         for changed in ({**tags, "aws:ResourceTag/project": "other"}, {**tags, "cloudformation:RoleARN": FOUNDATION}):
             self.assertNotEqual(self.boundary("Bootstrap", "cloudformation:DeleteStack", STACK, changed), "allowed")
         self.assertNotEqual(self.boundary("Bootstrap", "cloudformation:DeleteStack", STACK.replace("-gen-000001", "-foundation"), tags), "allowed")
 
     def test_creation_requires_exact_release_and_service_role(self):
-        for boundary, stack in [("Daemon", STACK), ("Bootstrap", STACK.replace("000001", "000000"))]:
+        for boundary, stack in [("Daemon", STACK)]:
             for url, expected in [(URL, "allowed"), (URL + "-different", "explicitDeny"), (None, "explicitDeny")]:
                 ctx = {"cloudformation:RoleARN": GENERATION}
                 if url is not None:

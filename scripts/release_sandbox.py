@@ -159,15 +159,60 @@ def generation_template_url(control):
             quote(native(control, 'template_s3_version_id'), safe=''))
 
 
+def bootstrap_definition():
+    """Load CFN YAML without discarding intrinsic functions."""
+    import yaml
+    class Loader(yaml.SafeLoader):
+        pass
+    def intrinsic(loader, tag, node):
+        value = (loader.construct_scalar(node) if isinstance(node, yaml.ScalarNode) else
+                 loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode) else loader.construct_mapping(node))
+        name = tag if tag in ('Ref', 'Condition') else 'Fn::' + tag
+        if tag == 'GetAtt' and isinstance(value, str):
+            value = value.split('.', 1)
+        return {name: value}
+    Loader.add_multi_constructor('!', intrinsic)
+    return yaml.load((ROOT / 'cfn/bootstrap.yaml').read_text(), Loader=Loader)
+
+
+def reconcile_bootstrap_definition(template):
+    """Replace only the reviewed bootstrap runtime contract; preserve live extras."""
+    template = copy.deepcopy(template)
+    source = bootstrap_definition()
+    template['Parameters'].pop('ApprovedGenerationTemplateUrl', None)
+    template['Parameters']['AllowedLaunchTemplateId'] = source['Parameters']['AllowedLaunchTemplateId']
+    role = template['Resources']['BootstrapRole']['Properties']
+    expected = source['Resources']['BootstrapRole']['Properties']['Policies'][0]
+    require(any(p['PolicyName'] == expected['PolicyName'] for p in role['Policies']), 'Bootstrap runtime policy missing')
+    role['Policies'] = [copy.deepcopy(expected) if p['PolicyName'] == expected['PolicyName'] else p for p in role['Policies']]
+    function = template['Resources']['BootstrapFunction']['Properties']
+    function['Code'] = {'ZipFile': (ROOT / 'bootstrap/handler.py').read_text()}
+    variables = function['Environment']['Variables']
+    variables.pop('SERVICE_ROLE_ARN', None)
+    variables['ALLOWED_LAUNCH_TEMPLATE_ID'] = {'Ref': 'AllowedLaunchTemplateId'}
+    return template
+
+
+def reconcile_bootstrap_boundary(template):
+    template = copy.deepcopy(template)
+    source = json.loads((ROOT / 'cfn/permission-boundaries.json').read_text())
+    template['Resources']['BootstrapBoundary']['Properties']['PolicyDocument'] = source['Resources']['BootstrapBoundary']['Properties']['PolicyDocument']
+    return template
+
+
 def stack_parameters(stack, role, control, config, listener=None):
     desired = {config['stacks'][role]['image_parameter']: native(control, 'approved_image_id')}
-    if role != 'launch_template':
+    if role in ('foundation', 'boundaries'):
         desired['ApprovedGenerationTemplateUrl'] = generation_template_url(control)
     if role == 'launch_template':
         desired.update({parameter: native(control, field) for parameter, field in PIN_PARAMS.items()})
     if role == 'bootstrap' and listener is not None:
         desired[config['stacks'][role]['listener_parameter']] = 'true' if listener else 'false'
     existing = {p['ParameterKey']: p['ParameterValue'] for p in stack['Parameters']}
+    if role == 'bootstrap':
+        existing.pop('ApprovedGenerationTemplateUrl', None)
+        existing.setdefault('AllowedLaunchTemplateId', native(control, 'launch_template_id'))
+        desired['AllowedLaunchTemplateId'] = native(control, 'launch_template_id')
     require(desired.keys() <= existing.keys(), 'Stack is missing required release parameters')
     return [({'ParameterKey': key, 'ParameterValue': desired[key]} if key in desired else
              {'ParameterKey': key, 'UsePreviousValue': True}) for key in existing]
@@ -292,13 +337,12 @@ class Release:
                    'Parameters': stack_parameters(before, role, control, self.config, listener)}
         if role in ('foundation', 'bootstrap'):
             request['RoleARN'] = before['RoleARN']
-        if role == 'bootstrap' and not restoring:
+        if role in ('bootstrap', 'boundaries') and not restoring:
             template = client.get_template(StackName=cfg['name'], TemplateStage='Original')['TemplateBody']
             if isinstance(template, str):
                 # Deployed sandbox originals are JSON. Fail rather than lossy-load CFN YAML tags.
                 template = json.loads(template)
-            template = copy.deepcopy(template)
-            template['Resources']['BootstrapFunction']['Properties']['Code']['ZipFile'] = (ROOT / 'bootstrap/handler.py').read_text()
+            template = reconcile_bootstrap_definition(template) if role == 'bootstrap' else reconcile_bootstrap_boundary(template)
             data = json.dumps(template).encode()
             key = 'bootstrap/control-release-' + hashlib.sha256(data).hexdigest() + '.json'
             bucket = self.config['artifacts']['bucket']
@@ -343,7 +387,12 @@ class Release:
             actual = {p['ParameterKey']: p['ParameterValue'] for p in stack['Parameters']}
             for parameter in stack_parameters(stack, role, control, self.config):
                 if 'ParameterValue' in parameter:
-                    require(actual[parameter['ParameterKey']] == parameter['ParameterValue'], 'Deployed pin differs: ' + role)
+                    if (role == 'bootstrap' and 'release_revision' not in control
+                            and parameter['ParameterKey'] == 'AllowedLaunchTemplateId'
+                            and 'ApprovedGenerationTemplateUrl' in actual):
+                        require(actual['ApprovedGenerationTemplateUrl'] == generation_template_url(control), 'Legacy bootstrap template differs')
+                        continue
+                    require(actual.get(parameter['ParameterKey']) == parameter['ParameterValue'], 'Deployed pin differs: ' + role)
         outputs, launch = self.launch(stacks['launch_template'])
         require(outputs['LaunchTemplateId'] == native(control, 'launch_template_id') and
                 launch['ImageId'] == native(control, 'approved_image_id'), 'Launch identity differs')

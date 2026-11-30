@@ -43,11 +43,15 @@ class SandboxReleaseTests(unittest.TestCase):
         expected = generation_template_url(self.control)
         stacks = {suffix: {'Parameters': [{'ParameterKey': 'ApprovedGenerationTemplateUrl',
                    'ParameterValue': expected}]} for suffix in ('', '-boundaries', '-bootstrap')}
+        self.control['launch_template_id'] = {'S': 'lt-test'}
+        stacks['-bootstrap']['Parameters'] = [{'ParameterKey': 'AllowedLaunchTemplateId', 'ParameterValue': 'lt-test'}]
+        self.control['launch_template_id'] = {'S': 'lt-approved'}
+        stacks['-bootstrap']['Parameters'] = [{'ParameterKey': 'AllowedLaunchTemplateId', 'ParameterValue': 'lt-approved'}]
         verify_template_approvals(stacks, self.control)
         for suffix in stacks:
             stale = copy.deepcopy(stacks)
             stale[suffix]['Parameters'][0]['ParameterValue'] = 'stale-version'
-            with self.subTest(stack=suffix), self.assertRaisesRegex(ValueError, 'seed-template approval'):
+            with self.subTest(stack=suffix), self.assertRaisesRegex(ValueError, 'approval'):
                 verify_template_approvals(stale, self.control)
 
     def test_control_owned_fingerprint_and_pending_gate_keep_start_blocked(self):

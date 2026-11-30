@@ -107,16 +107,14 @@ class MemoryDdb:
 class CleanupTests(unittest.TestCase):
     def setUp(self):
         self.ddb = MemoryDdb()
-        self.env = {'STATE_TABLE': 'table', 'GENERATION_TABLE': 'cloud-glider-sandbox-generations', 'ENVIRONMENT': 'sandbox', 'SERVICE_ROLE_ARN': 'role'}
-        self.ddb.items[('CONTROL', 'GLOBAL')] = {**controller.key('CONTROL'), 'environment': {'S': 'sandbox'}, 'generation_table_name': {'S': 'cloud-glider-sandbox-generations'}}
+        self.env = {'STATE_TABLE': 'table', 'GENERATION_TABLE': 'cloud-glider-sandbox-generations', 'ENVIRONMENT': 'sandbox', 'ALLOWED_LAUNCH_TEMPLATE_ID': 'lt-' + 'a' * 17}
+        self.ddb.items[('CONTROL', 'GLOBAL')] = {**controller.key('CONTROL'), 'environment': {'S': 'sandbox'}, 'generation_table_name': {'S': 'cloud-glider-sandbox-generations'}, 'propagation_backend': {'S': 'ec2'}}
         self.ddb.items[('CURRENT', 'GLOBAL')] = {**controller.key('CURRENT'), 'status': {'S': 'CURRENT'},
-            'request_id': {'S': '1'}, 'stack_id': {'S': 'stack-one'}}
+            'request_id': {'S': '1'}}
         self.ddb.items[('BOOTSTRAP', 'REQUEST')] = {**controller.key('BOOTSTRAP', 'REQUEST'),
             'schema_version': {'S': '2'}, 'request_id': {'S': '1'}, 'status': {'S': 'SUBMITTED'},
             'bootstrap_requested': {'BOOL': True}, 'propagation_enabled': {'BOOL': True},
-            'cleanup_requested': {'BOOL': True}, 'cleanup_status': {'S': 'IDLE'}, 'stack_id': {'S': 'stack-one'}}
-        self.ddb.items[('GEN#000000', 'STATE')] = {**controller.key('GEN#000000', 'STATE'),
-            'request_id': {'S': '1'}, 'stack_id': {'S': 'stack-one'}}
+            'cleanup_requested': {'BOOL': True}, 'cleanup_status': {'S': 'IDLE'}}
         self.stacks = {'stack-one': {'StackName': 'cloud-glider-sandbox-gen-000000', 'StackId': 'stack-one',
             'StackStatus': 'CREATE_COMPLETE', 'RoleARN': 'role',
             'Parameters': [{'ParameterKey': 'RequestId', 'ParameterValue': '1'}, {'ParameterKey': 'Environment', 'ParameterValue': 'sandbox'}],
@@ -140,32 +138,7 @@ class CleanupTests(unittest.TestCase):
 
     def step(self, event=None):
         with patch.object(controller.time, 'time', return_value=100):
-            controller.cleanup_step(copy.deepcopy(event or self.request), self.ddb, self.cfn, self.ec2, self.env)
-
-    def test_closes_gates_before_deletion_and_rearms_only_after_verified_completion(self):
-        def delete(**kw):
-            self.assertEqual(self.request['propagation_enabled'], {'BOOL': False})
-            self.assertEqual(self.request['bootstrap_requested'], {'BOOL': False})
-            self.assertEqual(self.request['request_id'], {'S': '1'})
-            self.assertIn(('GEN#000000', 'STATE'), self.ddb.items)
-            self.stacks[kw['StackName']]['StackStatus'] = 'DELETE_IN_PROGRESS'
-        self.cfn.delete_stack.side_effect = delete
-        self.step()
-        self.assertEqual(self.request['cleanup_status'], {'S': 'DELETING'})
-        self.assertEqual(self.cfn.delete_stack.call_args.kwargs['StackName'], 'stack-one')
-        self.step()  # Duplicate delivery during deletion submits nothing again.
-        self.cfn.delete_stack.assert_called_once()
-        self.stacks['stack-one']['StackStatus'] = 'DELETE_COMPLETE'
-        self.step()
-        self.assertEqual(self.request['cleanup_status'], {'S': 'COMPLETE'})
-        self.assertEqual(self.request['request_id'], {'S': '2'})
-        self.assertEqual(self.request['cleanup_target_request_id'], {'S': '1'})
-        self.assertEqual(self.request['status'], {'S': 'READY'})
-        self.assertEqual(self.request['cleanup_requested'], {'BOOL': False})
-        self.assertNotIn('stack_id', self.request)
-        self.assertNotIn(('GEN#000000', 'STATE'), self.ddb.items)
-        self.assertEqual(self.ddb.items[('CURRENT', 'GLOBAL')]['status'], {'S': 'UNINITIALIZED'})
-        self.assertFalse(any(pk.startswith('AUDIT#CLEANUP') for pk, sk in self.ddb.items))
+            controller.cleanup_step(copy.deepcopy(event or self.request), self.ddb, self.ec2, self.env)
 
     def test_stale_event_does_not_touch_new_cycle(self):
         event = copy.deepcopy(self.request)
@@ -180,68 +153,25 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.request['cleanup_status'], {'S': 'QUIESCING'})
         with patch.object(controller.time, 'time', return_value=400):
             with self.assertRaisesRegex(RuntimeError, 'marker did not settle'):
-                controller.cleanup_step(copy.deepcopy(self.request), self.ddb, self.cfn, self.ec2, self.env)
+                controller.cleanup_step(copy.deepcopy(self.request), self.ddb, self.ec2, self.env)
         self.assertEqual(self.request['cleanup_status'], {'S': 'NEEDS_ATTENTION'})
         self.assertEqual(self.request['request_id'], {'S': '1'})
-        self.cfn.delete_stack.assert_not_called()
-
-    def test_active_create_waits_without_deletion(self):
-        self.stacks['stack-one']['StackStatus'] = 'CREATE_IN_PROGRESS'
-        self.step()
-        self.cfn.delete_stack.assert_not_called()
-        self.assertEqual(self.request['cleanup_status'], {'S': 'QUIESCING'})
-
-    def test_delete_failure_retains_state_and_blocks_bootstrap(self):
-        self.cfn.delete_stack.side_effect = RuntimeError('denied')
-        with self.assertRaisesRegex(RuntimeError, 'denied'):
-            self.step()
-        self.assertEqual(self.request['cleanup_status'], {'S': 'NEEDS_ATTENTION'})
-        self.assertEqual(self.request['bootstrap_requested'], {'BOOL': False})
-        self.assertIn(('GEN#000000', 'STATE'), self.ddb.items)
-        self.step()
-        self.cfn.delete_stack.assert_called_once()
-
-    def test_foreign_stack_prevents_all_deletion(self):
-        self.stacks['stack-one']['Tags'][-1]['Value'] = 'old-cycle'
-        with self.assertRaisesRegex(RuntimeError, 'ownership mismatch'):
-            self.step()
         self.cfn.delete_stack.assert_not_called()
 
     def test_emergency_hold_survives_complete_cleanup(self):
         hold = {**controller.key('HOLD', 'ACTIVE'), 'active': {'BOOL': True}}
         self.ddb.items[('HOLD', 'ACTIVE')] = copy.deepcopy(hold)
         self.step()
-        self.stacks['stack-one']['StackStatus'] = 'DELETE_COMPLETE'
-        self.step()
         self.assertEqual(self.ddb.items[('HOLD', 'ACTIVE')], hold)
         self.assertEqual(self.request['propagation_enabled'], {'BOOL': False})
 
     def test_residual_volume_blocks_reset(self):
-        self.step()
-        self.stacks['stack-one']['StackStatus'] = 'DELETE_COMPLETE'
         self.ec2.get_paginator.side_effect = lambda operation: Mock(paginate=lambda **kw:
             [{'Reservations': []}] if operation == 'describe_instances' else [{'Volumes': [{'VolumeId': 'leftover'}]}])
         with self.assertRaisesRegex(RuntimeError, 'Residual tagged EBS'):
             self.step()
         self.assertEqual(self.request['request_id'], {'S': '1'})
         self.assertEqual(self.request['cleanup_status'], {'S': 'NEEDS_ATTENTION'})
-
-    def test_delete_failed_stack_prevents_any_new_deletion(self):
-        self.stacks['stack-one']['StackStatus'] = 'DELETE_FAILED'
-        with self.assertRaisesRegex(RuntimeError, 'DELETE_FAILED'):
-            self.step()
-        self.cfn.delete_stack.assert_not_called()
-        self.assertEqual(self.request['request_id'], {'S': '1'})
-
-    def test_retained_stack_resource_blocks_completion(self):
-        self.step()
-        self.stacks['stack-one']['StackStatus'] = 'DELETE_COMPLETE'
-        self.cfn.get_paginator.side_effect = lambda operation: Mock(paginate=lambda **kw:
-            [{'StackSummaries': [copy.deepcopy(stack) for stack in self.stacks.values()]}] if operation == 'list_stacks'
-            else [{'StackResourceSummaries': [{'ResourceStatus': 'DELETE_SKIPPED'}]}])
-        with self.assertRaisesRegex(RuntimeError, 'retained generation resources'):
-            self.step()
-        self.assertEqual(self.request['request_id'], {'S': '1'})
 
     def test_current_conflict_prevents_deletion(self):
         self.ddb.items[('CURRENT', 'GLOBAL')]['request_id'] = {'S': 'another-cycle'}
@@ -262,8 +192,6 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.request['request_id'], {'S': '1'})
 
     def test_final_reset_conflict_keeps_launches_blocked(self):
-        self.step()
-        self.stacks['stack-one']['StackStatus'] = 'DELETE_COMPLETE'
         original = self.ddb.transact_write_items
         def transact(**kw):
             if any('Put' in entry and entry['Put']['Item'].get('status') == {'S': 'UNINITIALIZED'} for entry in kw['TransactItems']):
@@ -276,12 +204,6 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.request['propagation_enabled'], {'BOOL': False})
         self.assertEqual(self.request['cleanup_status'], {'S': 'NEEDS_ATTENTION'})
 
-    def test_exact_inventory_finds_stack_missing_from_list(self):
-        self.cfn.get_paginator.side_effect = lambda operation: Mock(paginate=lambda **kw:
-            [{'StackSummaries': []}] if operation == 'list_stacks' else [{'StackResourceSummaries': []}])
-        self.step()
-        self.cfn.delete_stack.assert_called_once()
-
     def test_operator_cleanup_closes_both_gates_atomically(self):
         self.request['cleanup_requested'] = {'BOOL': False}
         update = operator.build_update('table', self.request, 'cleanup', 'operator', 100)
@@ -291,12 +213,14 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.request['cleanup_requested'], {'BOOL': True})
 
     def test_resume_does_not_erase_inventory(self):
-        self.step()
+        self.request['cleanup_instance_ids'] = {'L': [{'S': 'i-old'}]}
+        self.request['propagation_enabled'] = {'BOOL': False}
+        self.request['bootstrap_requested'] = {'BOOL': False}
         self.request['cleanup_status'] = {'S': 'NEEDS_ATTENTION'}
-        original = copy.deepcopy(self.request['cleanup_stack_ids'])
+        original = copy.deepcopy(self.request['cleanup_instance_ids'])
         update = operator.build_update('table', self.request, 'resume-cleanup', 'operator', 100)
         self.ddb.update_item(**update)
-        self.assertEqual(self.request['cleanup_stack_ids'], original)
+        self.assertEqual(self.request['cleanup_instance_ids'], original)
         self.assertEqual(self.request['request_id'], {'S': '1'})
 
     def test_trigger_is_only_false_to_true_cleanup(self):
@@ -305,6 +229,19 @@ class CleanupTests(unittest.TestCase):
         self.assertTrue(controller.is_cleanup_trigger(event))
         event['dynamodb']['OldImage']['cleanup_requested'] = {'BOOL': True}
         self.assertFalse(controller.is_cleanup_trigger(event))
+    def test_empty_cleanup_rearms_and_advances_cycle(self):
+        self.step()
+        self.assertEqual(self.request['request_id'], {'S': '2'})
+        self.assertEqual(self.request['status'], {'S': 'READY'})
+        self.assertEqual(self.request['cleanup_status'], {'S': 'COMPLETE'})
+        self.assertFalse(self.request['bootstrap_requested']['BOOL'])
+
+    def test_legacy_inventory_requires_external_cleanup(self):
+        self.request['stack_id'] = {'S': 'legacy-stack'}
+        with self.assertRaisesRegex(RuntimeError, 'offline cleanup'): self.step()
+        self.ec2.terminate_instances.assert_not_called()
+        self.assertEqual(self.request['cleanup_status'], {'S': 'NEEDS_ATTENTION'})
+
 
 
 if __name__ == '__main__':

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.request_bootstrap import fingerprint, approval_matches
 from scripts.shared_ami_release import STACK_PARAMS, resolve
 from scripts.validate_baked_ami import validate as validate_image
-from scripts.release_sandbox import generation_template_url
+from scripts.release_sandbox import generation_template_url, bootstrap_definition, ROOT
 
 
 def require(condition, message):
@@ -22,10 +22,39 @@ def require(condition, message):
 
 def verify_template_approvals(stacks, control):
     expected = generation_template_url(control)
-    for suffix in ('', '-boundaries', '-bootstrap'):
+    for suffix in ('', '-boundaries'):
         parameters = {p['ParameterKey']: p['ParameterValue'] for p in stacks[suffix]['Parameters']}
         require(parameters.get('ApprovedGenerationTemplateUrl') == expected,
                 'Stack seed-template approval differs: ' + (suffix or '-foundation'))
+    parameters = {p['ParameterKey']: p['ParameterValue'] for p in stacks['-bootstrap']['Parameters']}
+    require(parameters.get('AllowedLaunchTemplateId') == control['launch_template_id']['S']
+            and 'ApprovedGenerationTemplateUrl' not in parameters, 'Bootstrap direct EC2 approval differs')
+
+
+def verify_bootstrap_contract(template, boundaries):
+    """Check the deployed runtime and permission ceiling, not just stack inputs."""
+    expected = bootstrap_definition()
+    properties = template['Resources']['BootstrapFunction']['Properties']
+    code = properties['Code']['ZipFile']
+    require(code == (ROOT / 'bootstrap/handler.py').read_text(), 'Deployed bootstrap source differs')
+    variables = properties['Environment']['Variables']
+    require('SERVICE_ROLE_ARN' not in variables and variables.get('ALLOWED_LAUNCH_TEMPLATE_ID') ==
+            {'Ref': 'AllowedLaunchTemplateId'}, 'Legacy bootstrap environment remains')
+    policies = template['Resources']['BootstrapRole']['Properties']['Policies']
+    runtime = next((p for p in policies if p['PolicyName'] == 'one-shot-bootstrap'), None)
+    require(runtime == expected['Resources']['BootstrapRole']['Properties']['Policies'][0],
+            'Bootstrap runtime policy differs')
+    for policy in policies:
+        for statement in policy['PolicyDocument']['Statement']:
+            actions = statement.get('Action', [])
+            actions = [actions] if isinstance(actions, str) else actions
+            require(not any(a.lower().startswith('cloudformation:') for a in actions),
+                    'Bootstrap still has CloudFormation actions')
+    boundary = boundaries['Resources']['BootstrapBoundary']['Properties']['PolicyDocument']
+    source = json.loads((ROOT / 'cfn/permission-boundaries.json').read_text())
+    require(boundary == source['Resources']['BootstrapBoundary']['Properties']['PolicyDocument'],
+            'Bootstrap boundary differs')
+    return hashlib.sha256(code.encode()).hexdigest()
 
 
 def verify_pins(control, request, current, hold, launch, config, mapping, image_id, digest, commit,
@@ -145,6 +174,11 @@ def main():
                           Key={'PK': {'S': pk}, 'SK': {'S': sk}}, ConsistentRead=True).get('Item', {})
     control, request = get('CONTROL'), get('BOOTSTRAP', 'REQUEST')
     verify_template_approvals(stacks, control)
+    templates = []
+    for suffix in ('-bootstrap', '-boundaries'):
+        body = c.get_template(StackName='cloud-glider-sandbox' + suffix, TemplateStage='Original')['TemplateBody']
+        templates.append(json.loads(body) if isinstance(body, str) else body)
+    bootstrap_digest = verify_bootstrap_contract(*templates)
     require(selected_control is None or selected_control == control, 'CONTROL changed during collection')
     current, hold = get('CURRENT'), get('HOLD', 'ACTIVE')
     out = {x['OutputKey']: x['OutputValue'] for x in stacks['-launch-template']['Outputs']}
@@ -182,7 +216,8 @@ def main():
     # Re-read mutable controls after collection; never publish stale idle proof.
     require(control == get('CONTROL') and request == get('BOOTSTRAP', 'REQUEST') and
             current == get('CURRENT') and hold == get('HOLD', 'ACTIVE'), 'State changed during validation')
-    receipt = {'status': 'SANDBOX_PROPAGATION_READY', 'verified_at': datetime.now(timezone.utc).isoformat(),
+    receipt = {'status': 'SANDBOX_PROPAGATION_READY', 'bootstrap_backend': 'ec2',
+               'bootstrap_source_sha256': bootstrap_digest, 'verified_at': datetime.now(timezone.utc).isoformat(),
                'identity': identity['Arn'], 'image_id': a.image_id, 'source_commit': a.source_commit,
                'daemon_sha256': a.daemon_sha256, 'launch_template_version': out['LaunchTemplateVersion'],
                'max_generation': int(control['max_generation']['N']), 'metadata': metadata,

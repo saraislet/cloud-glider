@@ -6,7 +6,7 @@ import json
 import os
 import re
 from datetime import datetime, timezone
-from urllib.parse import quote
+import base64
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -198,37 +198,21 @@ def parameters(control, env, request_id, request=None):
             result['CycleConfiguration'] = json.dumps(envelope, sort_keys=True, separators=(',', ':'))
             result['ConfigurationSha256'] = envelope['sha256']
     result['GenerationTableName'] = env['GENERATION_TABLE']
-    result.update(Generation='000000', PredecessorStackId='NONE', HandoffToken='OPERATOR_BOOTSTRAP', RequestId=request_id)
+    result.update(Generation='000000', HandoffToken='OPERATOR_BOOTSTRAP', RequestId=request_id)
     return result
-
-
-def describe(cfn, name):
-    try:
-        return cfn.describe_stacks(StackName=name)['Stacks'][0]
-    except Exception as exc:
-        error = getattr(exc, 'response', {}).get('Error', {})
-        if error.get('Code') == 'ValidationError' and 'does not exist' in error.get('Message', ''):
-            return None
-        raise
-
-
-def verify_existing(stack, params, env, request_id):
-    require(stack['StackStatus'] in ('CREATE_IN_PROGRESS', 'CREATE_COMPLETE'), 'Bootstrap stack failed; inspect manually')
-    require(stack.get('RoleARN') == env['SERVICE_ROLE_ARN'], 'Existing stack role mismatch')
-    require({p['ParameterKey']: p['ParameterValue'] for p in stack['Parameters']} == params,
-            'Existing stack parameters mismatch')
-    tags = {t['Key']: t['Value'] for t in stack.get('Tags', [])}
-    require(tags.get('bootstrap-request-id') == request_id, 'Existing stack belongs to another request')
 
 
 @timed
 def guard(control, current, hold, request, event_request, env, status):
+    require(control.get('propagation_backend') == {'S': 'ec2'}, 'Bootstrap requires an EC2 cycle; migrate offline')
+    require(control.get('launch_template_id') == {'S': env['ALLOWED_LAUNCH_TEMPLATE_ID']}, 'Deployed launch template differs from CONTROL')
     require(request.get('request_id') == event_request.get('request_id'), 'Request identity changed')
     require(request.get('status') == {'S': status}, 'Request canceled or already handled')
     require('propagation_enabled' not in control, 'Legacy CONTROL requires migration')
     require(control.get('generation_table_name') == {'S': env['GENERATION_TABLE']}, 'Generation table requires migration')
     require(control.get('audit_table_name') == {'S': 'cloud-glider-' + env['ENVIRONMENT'] + '-audit'}, 'Audit table requires migration')
     require(control.get('cleanup_requested') != {'BOOL': True}, 'A cleanup command blocks bootstrap')
+    require(control.get('propagation_backend') == {'S': 'ec2'}, 'Direct EC2 bootstrap requires offline backend migration')
     require(request.get('schema_version') == {'S': '2'}, 'Lifecycle schema requires migration')
     require(type(request.get('propagation_enabled', {}).get('BOOL')) is bool, 'Invalid propagation control')
     require(request.get('cleanup_requested') == {'BOOL': False}
@@ -310,62 +294,128 @@ def verify_ec2_template(ec2, control, params, images=None):
             'daemon_artifact_sha256': 'DaemonArtifactSha256', 'daemon_artifact_version_id': 'DaemonArtifactVersionId',
             'bootstrap_version': 'BootstrapVersion', 'template_version': 'TemplateVersion'}.items():
         require(raw.get(field) == params[param], 'Launch template artifact mismatch: ' + field)
+    return data
+
+    return data
+
+
+def root_launch(control, params, request_id, data):
+    """Use executable startup from the verified numeric template; vary only JSON."""
+    startup = base64.b64decode(data['UserData'], validate=True).decode()
+    prefix, remainder = startup.split("<<'JSON'\n", 1)
+    original, suffix = remainder.split('\nJSON', 1)
+    raw = json.loads(original)
+    tags = {'project': 'cloud-glider', 'environment': params['Environment'],
+        'owner': params['Owner'], 'purpose': 'generation-compute', 'propagation-backend': 'ec2',
+        'bootstrap-request-id': request_id, 'generation': '000000',
+        'predecessor-instance-id': 'NONE', 'handoff-token': 'OPERATOR_BOOTSTRAP',
+        'template-sha256': params['TemplateSha256'],
+        'Name': 'cloud-glider-' + params['Environment'] + '-' + request_id + '-r'}
+    if 'CycleConfiguration' in params:
+        raw['inherited_configuration'] = json.loads(params['CycleConfiguration'])
+        tags.update({'node-path': 'r', 'configuration-sha256': params['ConfigurationSha256']})
+    startup = prefix + "<<'JSON'\n" + json.dumps(raw, sort_keys=True, separators=(',', ':')) + '\nJSON' + suffix
+    require(len(startup.encode()) <= 16384, 'Bootstrap user data exceeds EC2 limit')
+    identity = {'account': control['approved_account_id']['S'], 'environment': params['Environment'],
+        'cycle': request_id, 'template': control['launch_template_id']['S'],
+        'version': control['launch_template_version']['S'], 'startup': startup, 'tags': tags}
+    token = 'cg-root-' + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:48]
+    return {'MinCount': 1, 'MaxCount': 1, 'LaunchTemplate': {
+        'LaunchTemplateId': control['launch_template_id']['S'], 'Version': control['launch_template_version']['S']},
+        'ClientToken': token, 'UserData': startup,
+        'TagSpecifications': [{'ResourceType': kind, 'Tags': [{'Key': k, 'Value': v} for k, v in sorted(tags.items())]}
+                              for kind in ('instance', 'volume')]}
+
+
+def verify_root(instance, launch, control, params):
+    tags = {t['Key']: t['Value'] for t in instance.get('Tags', [])}
+    expected = {t['Key']: t['Value'] for t in launch['TagSpecifications'][0]['Tags']}
+    require(re.fullmatch('i-[0-9a-f]{17}', instance.get('InstanceId', ''))
+        and instance.get('State', {}).get('Name') in ('pending', 'running', 'stopping', 'stopped', 'shutting-down', 'terminated')
+        and instance.get('ClientToken') == launch['ClientToken']
+        and instance.get('ImageId') == params['ApprovedImageId']
+        and instance.get('InstanceType') == 't4g.micro'
+        and instance.get('SubnetId') == params['SubnetId']
+        and {g['GroupId'] for g in instance.get('SecurityGroups', [])} == {params['SecurityGroupId']}
+        and all(tags.get(k) == v for k, v in expected.items())
+        and tags.get('aws:ec2launchtemplate:id') == control['launch_template_id']['S']
+        and tags.get('aws:ec2launchtemplate:version') == control['launch_template_version']['S'],
+        'Bootstrap instance identity differs; operator inspection required')
+
+
+def ensure_root_alarm(params, instance_id):
+    name = 'r' if 'CycleConfiguration' in params else '000000'
+    sdk_client('cloudwatch').put_metric_alarm(
+        AlarmName='cloud-glider-' + params['Environment'] + '-gen-' + name + '-status-check',
+        AlarmDescription='Root generation EC2 system or instance check failed.',
+        Namespace='AWS/EC2', MetricName='StatusCheckFailed',
+        Dimensions=[{'Name': 'InstanceId', 'Value': instance_id}], Statistic='Maximum',
+        Period=60, EvaluationPeriods=2, DatapointsToAlarm=2, Threshold=1,
+        ComparisonOperator='GreaterThanOrEqualToThreshold', TreatMissingData='missing',
+        AlarmActions=[params['OperationalAlertsTopicArn']])
 
 
 @timed
-def finish(ddb, table, request_id, stack_id, root_submit=None):
+def finish(ddb, table, request_id, instance_id, root_submit=None):
     ddb.update_item(TableName=table, Key=key('BOOTSTRAP', 'REQUEST'),
-        UpdateExpression='SET #s = :submitted, stack_id = :stack',
+        UpdateExpression='SET #s = :submitted, instance_id = :instance',
         ConditionExpression='request_id = :id AND #s = :creating',
         ExpressionAttributeNames={'#s': 'status'},
         ExpressionAttributeValues={':id': {'S': request_id}, ':creating': {'S': 'CREATING'},
-            ':submitted': {'S': 'SUBMITTED'}, ':stack': {'S': stack_id}})
-    print(json.dumps({'action': 'BOOTSTRAP_SUBMITTED', 'request_id': request_id, 'stack_id': stack_id,
+            ':submitted': {'S': 'SUBMITTED'}, ':instance': {'S': instance_id}})
+    print(json.dumps({'action': 'BOOTSTRAP_SUBMITTED', 'request_id': request_id, 'instance_id': instance_id,
                       'root_submit_epoch_seconds': root_submit}))
 
 
 @timed
-def record_bootstrap_submission(ddb, table, request_id, stack_id):
-    ddb.put_item(TableName=table, Item={**key('GEN#000000', 'RESOURCE#' + stack_id),
-        'request_id': {'S': request_id}, 'stack_id': {'S': stack_id}},
-        ConditionExpression='attribute_not_exists(PK) OR request_id = :id',
-        ExpressionAttributeValues={':id': {'S': request_id}})
+def record_bootstrap_submission(ddb, table, request_id, instance_id, control, launch):
+    path = 'r' if control.get('configuration_inheritance') == {'BOOL': True} else '000000'
+    item = {**key('GEN#' + path, 'RESOURCE#' + instance_id),
+        'request_id': {'S': request_id}, 'instance_id': {'S': instance_id},
+        'client_token': {'S': launch['ClientToken']},
+        'launch_template_id': control['launch_template_id'], 'launch_template_version': control['launch_template_version']}
+    ddb.put_item(TableName=table, Item=item,
+        ConditionExpression='attribute_not_exists(PK) OR (request_id = :id AND instance_id = :instance AND client_token = :token AND launch_template_id = :lt AND launch_template_version = :version)',
+        ExpressionAttributeValues={':id': item['request_id'], ':instance': item['instance_id'],
+            ':token': item['client_token'], ':lt': item['launch_template_id'], ':version': item['launch_template_version']})
 
 
-def reconcile_submitted_bootstrap(ddb, cfn, table, control, request, env, name):
+def reconcile_bootstrap(ddb, ec2, table, control, request, env, launch, params):
     marker = read_item(ddb, table, 'LOCK', 'PROVISIONING')
-    if not marker:
-        return
     request_id = request['request_id']['S']
+    if request.get('status') == {'S': 'SUBMITTED'} and not marker:
+        return
     require(marker.get('request_id') == {'S': request_id}
-            and marker.get('token') == {'S': 'bootstrap-' + request_id}
-            and marker.get('stack_name') == {'S': name},
-            'Submitted bootstrap marker is ambiguous; operator inspection required')
-    stack_id = request.get('stack_id', {}).get('S')
-    require(stack_id, 'Submitted bootstrap lacks its exact stack ID; inspect manually')
-    stack = describe(cfn, stack_id)
-    require(stack is not None and stack.get('StackId') == stack_id,
-            'Submitted bootstrap stack cannot be verified; inspect manually')
-    verify_existing(stack, parameters(control, env, request_id, request), env, request_id)
-    verify_cleanup_stack(stack, env, request_id)
-    record_bootstrap_submission(ddb, env['GENERATION_TABLE'], request_id, stack_id)
+        and marker.get('token') == {'S': 'bootstrap-' + request_id}
+        and marker.get('client_token') == {'S': launch['ClientToken']},
+        'Ambiguous bootstrap marker; operator inspection required')
+    instances = [i for page in ec2.get_paginator('describe_instances').paginate(
+        Filters=[{'Name': 'client-token', 'Values': [launch['ClientToken']]}])
+        for r in page.get('Reservations', []) for i in r.get('Instances', [])]
+    require(len(instances) == 1, 'Ambiguous bootstrap submission; operator inspection required')
+    instance = instances[0]
+    verify_root(instance, launch, control, params)
+    require('instance_id' not in request or request['instance_id'] == {'S': instance['InstanceId']},
+        'Submitted bootstrap identity changed')
+    record_bootstrap_submission(ddb, env['GENERATION_TABLE'], request_id, instance['InstanceId'], control, launch)
+    ensure_root_alarm(params, instance['InstanceId'])
+    if request['status'] == {'S': 'CREATING'}:
+        finish(ddb, table, request_id, instance['InstanceId'])
     release_submission(ddb, table, request_id)
 
 
 @timed
-def process(event_request, ddb, cfn, s3, ec2, env):
-    table, name = env['STATE_TABLE'], 'cloud-glider-' + env['ENVIRONMENT'] + '-gen-000000'
+def process(event_request, ddb, s3, ec2, env):
+    table = env['STATE_TABLE']
     control, current, hold, request = snapshot(ddb, table)
     require(request.get('request_id') == event_request.get('request_id'), 'Stale bootstrap event')
     status = request.get('status', {}).get('S')
-    if status == 'SUBMITTED':
-        reconcile_submitted_bootstrap(ddb, cfn, table, control, request, env, name)
-        return
     if status == 'CANCELLED':
         return
+    if status == 'SUBMITTED' and not read_item(ddb, table, 'LOCK', 'PROVISIONING'):
+        return
     request_id = request['request_id']['S']
-    if _TIMING.get() is not None:
-        _TIMING.get().update(request_id=request_id, stack_name=name)
+    require(re.fullmatch('[1-9][0-9]{0,17}', request_id), 'Invalid request id')
     pin = {}
     if control.get('configuration_inheritance') == {'BOOL': True} and 'cycle_control' not in request:
         require(status == 'READY', 'Unpinned inherited bootstrap requires offline preparation')
@@ -376,33 +426,24 @@ def process(event_request, ddb, cfn, s3, ec2, env):
                'cycle_configuration_sha256': {'S': envelope['sha256']},
                'initial_propagation_enabled': {'BOOL': enabled}}
         request = {**request, **pin}
+    pinned = request.get('cycle_control', {}).get('M', control)
     params = parameters(control, env, request_id, request)
-    require(re.fullmatch('[1-9][0-9]{0,17}', request_id), 'Invalid request id')
-    existing = describe(cfn, name)
-    if status == 'CREATING':
-        # Never resubmit a claimed request, even if the stack is absent: an API call may still be in flight.
-        require(existing is not None, 'Ambiguous bootstrap submission; operator inspection required')
-        verify_existing(existing, params, env, request_id)
-        record_bootstrap_submission(ddb, env['GENERATION_TABLE'], request_id, existing['StackId'])
-        finish(ddb, table, request_id, existing['StackId'])
-        release_submission(ddb, table, request_id)
-        return
-    guard(control, current, hold, request, event_request, env, 'READY')
-    require(existing is None, 'Existing bootstrap stack requires operator inspection')
-    with span("instance_inventory"):
-        for page in ec2.get_paginator('describe_instances').paginate(Filters=[
-            {'Name': 'tag:project', 'Values': ['cloud-glider']},
-            {'Name': 'tag:environment', 'Values': [env['ENVIRONMENT']]},
-            {'Name': 'instance-state-name', 'Values': ['pending', 'running', 'stopping', 'stopped', 'shutting-down']} ]):
-            require(not any(r['Instances'] for r in page['Reservations']), 'An existing generation prevents bootstrap')
+    params['Environment'] = env['ENVIRONMENT']
+    if status == 'READY':
+        guard(control, current, hold, request, event_request, env, 'READY')
+        require(not inspect_instances(ec2, env), 'An existing generation prevents bootstrap')
+        verify_artifacts(s3, control, env)
     image = ec2.describe_images(ImageIds=[params['ApprovedImageId']])['Images']
     require(len(image) == 1 and image[0]['Architecture'] == 'arm64' and image[0]['State'] == 'available'
-            and image[0]['RootDeviceType'] == 'ebs' and image[0]['RootDeviceName'] == params['RootDeviceName'],
-            'Approved AMI is not ready or root device differs')
-    verify_artifacts(s3, control, env)
-    if control.get('propagation_backend') == {'S': 'ec2'}:
-        verify_ec2_template(ec2, control, params, images=image)
-    # A durable claim prevents duplicate execution and automatic rebootstrap after deletion.
+        and image[0]['RootDeviceType'] == 'ebs' and image[0]['RootDeviceName'] == params['RootDeviceName'],
+        'Approved AMI is not ready or root device differs')
+    data = verify_ec2_template(ec2, pinned, params, images=image)
+    launch = root_launch(pinned, params, request_id, data)
+    if status in ('CREATING', 'SUBMITTED'):
+        reconcile_bootstrap(ddb, ec2, table, pinned, request, env, launch, params)
+        return
+    # Claim before submission. A lost response is reconciled by the exact client
+    # token; retries NEVER submit RunInstances again, even after EC2 forgets it.
     ddb.update_item(TableName=table, Key=key('BOOTSTRAP', 'REQUEST'),
         UpdateExpression='SET #s = :creating' + ''.join(', ' + name + ' = :pin_' + name for name in pin),
         ConditionExpression='request_id = :id AND #s = :requested AND #approval = :digest AND bootstrap_requested = :enabled AND cleanup_requested = :no AND cleanup_status IN (:idle, :complete)',
@@ -410,24 +451,21 @@ def process(event_request, ddb, cfn, s3, ec2, env):
             ':id': {'S': request_id}, ':requested': {'S': 'READY'}, ':enabled': {'BOOL': True}, ':creating': {'S': 'CREATING'},
             ':digest': next(iter(approval_reference(control).values())), ':no': {'BOOL': False}, ':idle': {'S': 'IDLE'}, ':complete': {'S': 'COMPLETE'},
             **{':pin_' + name: value for name, value in pin.items()}})
-    claim_submission(ddb, table, request_id, name)
+    claim_submission(ddb, table, request_id, launch['ClientToken'])
     fresh = snapshot(ddb, table)
     guard(*fresh, event_request, env, 'CREATING')
     require(fingerprint(fresh[0]) == fingerprint(control), 'Approved control changed before provisioning')
-    url = 'https://' + env['ARTIFACT_BUCKET'] + '.s3.us-west-2.amazonaws.com/'
-    url += quote(params['TemplateKey'], safe='/') + '?versionId=' + quote(params['TemplateS3VersionId'], safe='')
     root_submit = time.time()
-    result = cfn.create_stack(StackName=name, TemplateURL=url,
-        Parameters=[{'ParameterKey': k, 'ParameterValue': v} for k, v in params.items()],
-        RoleARN=env['SERVICE_ROLE_ARN'], ClientRequestToken='bootstrap-' + request_id,
-        Tags=[{'Key': k, 'Value': v} for k, v in {
-            'project': 'cloud-glider', 'environment': env['ENVIRONMENT'], 'generation': '000000',
-            'owner': params['Owner'], 'purpose': 'generation-stack', 'bootstrap-request-id': request_id}.items()],
-        OnFailure='DO_NOTHING')
-    timing_log(phase='seed_submission', request_id=request_id, stack_id=result['StackId'],
+    result = ec2.run_instances(**launch)
+    require(len(result.get('Instances', [])) == 1, 'Ambiguous bootstrap response; inspect manually')
+    instance_id = result['Instances'][0]['InstanceId']
+    require(re.fullmatch('i-[0-9a-f]{17}', instance_id), 'Invalid bootstrap instance response')
+    # Inventory records authorize cleanup only after exact EC2 identity checks.
+    record_bootstrap_submission(ddb, env['GENERATION_TABLE'], request_id, instance_id, pinned, launch)
+    ensure_root_alarm(params, instance_id)
+    timing_log(phase='seed_submission', request_id=request_id, instance_id=instance_id,
                root_submit_epoch_seconds=root_submit)
-    record_bootstrap_submission(ddb, env['GENERATION_TABLE'], request_id, result['StackId'])
-    finish(ddb, table, request_id, result['StackId'], root_submit)
+    finish(ddb, table, request_id, instance_id, root_submit)
     release_submission(ddb, table, request_id)
 
 
@@ -450,7 +488,7 @@ def lifecycle_check(table, request_id):
 
 
 @timed
-def claim_submission(ddb, table, request_id, name):
+def claim_submission(ddb, table, request_id, client_token):
     ddb.transact_write_items(TransactItems=[lifecycle_check(table, request_id),
         {'ConditionCheck': {'TableName': table, 'Key': key('CONTROL'),
             'ConditionExpression': 'cleanup_requested = :no', 'ExpressionAttributeValues': {':no': {'BOOL': False}}}},
@@ -458,7 +496,7 @@ def claim_submission(ddb, table, request_id, name):
                            'ConditionExpression': 'attribute_not_exists(PK)'}},
         {'Put': {'TableName': table, 'Item': {**key('LOCK', 'PROVISIONING'),
             'request_id': {'S': request_id}, 'token': {'S': 'bootstrap-' + request_id},
-            'stack_name': {'S': name}}, 'ConditionExpression': 'attribute_not_exists(PK)'}}])
+            'client_token': {'S': client_token}}, 'ConditionExpression': 'attribute_not_exists(PK)'}}])
 
 
 @timed
@@ -496,7 +534,7 @@ def begin_cleanup(ddb, table, request):
         'propagation_enabled': {'BOOL': False}, 'bootstrap_requested': {'BOOL': False},
         'cleanup_requested': {'BOOL': True}, 'cleanup_status': {'S': 'QUIESCING'},
         'cleanup_started_at': {'N': str(int(time.time()))}, 'cleanup_error': {'S': ''},
-        'cleanup_target_request_id': {'S': request_id}, 'cleanup_stack_ids': {'L': []},
+        'cleanup_target_request_id': {'S': request_id},
         'cleanup_volume_ids': {'L': []}, 'cleanup_instance_ids': {'L': []}}, expected=request['cleanup_status']['S'])
 
 
@@ -510,34 +548,6 @@ def cleanup_guard(ddb, table, request_id):
             and request.get('bootstrap_requested') == {'BOOL': False}, 'Cleanup gates changed')
     require(not read_item(ddb, table, 'LOCK', 'PROVISIONING'), 'Ambiguous provisioning marker; inspect before cleanup')
     return request
-
-
-def generation_stacks(cfn, env, request_id):
-    prefix = 'cloud-glider-' + env['ENVIRONMENT'] + '-gen-'
-    stacks = []
-    for page in cfn.get_paginator('list_stacks').paginate():
-        for summary in page['StackSummaries']:
-            if not summary['StackName'].startswith(prefix) or summary['StackStatus'] == 'DELETE_COMPLETE':
-                continue
-            stack = describe(cfn, summary['StackId'])
-            if not stack or stack['StackStatus'] == 'DELETE_COMPLETE':
-                continue
-            verify_cleanup_stack(stack, env, request_id)
-            stacks.append(stack)
-    return stacks
-
-
-def verify_cleanup_stack(stack, env, request_id):
-    prefix = 'cloud-glider-' + env['ENVIRONMENT'] + '-gen-'
-    tags = {entry['Key']: entry['Value'] for entry in stack.get('Tags', [])}
-    params = {entry['ParameterKey']: entry['ParameterValue'] for entry in stack.get('Parameters', [])}
-    require(re.fullmatch(re.escape(prefix) + '[0-9]{6}', stack['StackName']), 'Unexpected generation stack name')
-    require(stack.get('RoleARN') == env['SERVICE_ROLE_ARN'], 'Cleanup stack role mismatch')
-    require(all(tags.get(k) == v for k, v in {
-        'project': 'cloud-glider', 'environment': env['ENVIRONMENT'],
-        'purpose': 'generation-stack', 'bootstrap-request-id': request_id}.items()), 'Cleanup stack ownership mismatch')
-    require(params.get('RequestId') == request_id and params.get('Environment') == env['ENVIRONMENT'],
-            'Cleanup parameter identity mismatch')
 
 
 def generation_state(ddb, table, request_id):
@@ -580,7 +590,9 @@ def recorded_instance(ec2, instance_id, record, control, request_id):
         return None
     require(len(exact) == 1 and exact[0]['InstanceId'] == instance_id, 'Recorded EC2 deletion is ambiguous')
     tags = {t['Key']: t['Value'] for t in exact[0].get('Tags', [])}
-    require(tags.get('bootstrap-request-id') == request_id and tags.get('propagation-backend') == 'ec2'
+    require(all(tags.get(k) == v for k, v in {'project': 'cloud-glider', 'environment': control['environment']['S'], 'purpose': 'generation-compute'}.items())
+            and 'aws:cloudformation:stack-id' not in tags
+            and tags.get('bootstrap-request-id') == request_id and tags.get('propagation-backend') == 'ec2'
             and tags.get('aws:ec2launchtemplate:id') == control['launch_template_id']['S']
             and tags.get('aws:ec2launchtemplate:version') == control['launch_template_version']['S']
             and record.get('client_token') == {'S': exact[0].get('ClientToken', '')}, 'Exact EC2 ownership changed')
@@ -635,6 +647,7 @@ def complete_cleanup(ddb, table, control, current, request, env):
     if 'release_revision' in control:
         ready.pop('control_sha256', None)
     ready.pop('stack_id', None)
+    ready.pop('instance_id', None)
     ready.pop('requested_at', None)
     ready['prepared_at'] = {'N': str(int(time.time()))}
     control_guard = {'ConditionCheck': {'TableName': table, 'Key': key('CONTROL'),
@@ -709,7 +722,7 @@ def cleanup_status_alarms(alarms, resources, instance_ids, environment, guard):
         alarms.delete_alarms(AlarmNames=verified[offset:offset + 100])
 
 
-def cleanup_step(event_request, ddb, cfn, ec2, env):
+def cleanup_step(event_request, ddb, ec2, env):
     table = env['STATE_TABLE']
     control, current, hold, request = snapshot(ddb, table)
     if 'cycle_control' in request:
@@ -735,96 +748,45 @@ def cleanup_step(event_request, ddb, cfn, ec2, env):
             return
         require(int(time.time()) - int(request['cleanup_started_at']['N']) < 1800, 'Cleanup exceeded 30 minutes; inspect')
         request = cleanup_guard(ddb, table, request_id)
-        stacks = generation_stacks(cfn, env, request_id)
-        if any(stack['StackStatus'].endswith('IN_PROGRESS') and stack['StackStatus'] not in
-               ('REVIEW_IN_PROGRESS', 'DELETE_IN_PROGRESS') for stack in stacks):
-            return  # Scheduled reconciliation waits for active provisioning to settle.
-        # Verify the complete inventory before deleting any stack.
+        require(request.get('status') != {'S': 'CREATING'}, 'Unsettled bootstrap claim requires inspection')
+        # Legacy stack-owned cycles require offline operator migration.
+        require(not any(k in request or k in current for k in ('stack_id',)), 'Legacy stack inventory requires offline cleanup')
         require(current.get('status', {}).get('S') in ('UNINITIALIZED', 'CURRENT'), 'Missing or invalid CURRENT')
+        require('request_id' not in current or current['request_id'] == {'S': request_id}, 'CURRENT belongs to another cycle')
+        require(control.get('propagation_backend') == {'S': 'ec2'}, 'Cleanup requires EC2 backend')
         states = generation_state(ddb, env['GENERATION_TABLE'], request_id)
         if any(item.get('SK') == {'S': 'SUBMISSION'} and item.get('settled') == {'BOOL': False} for item in states):
             require(int(time.time()) - int(request['cleanup_started_at']['N']) < 180,
-                    'Unsettled family submission; reconcile exact instance before cleanup')
+                    'Unsettled EC2 submission requires inspection')
             return
-        known_ids = {item['stack_id']['S'] for item in states if 'stack_id' in item}
-        known_ids.update(entry['S'] for entry in request.get('cleanup_stack_ids', {}).get('L', []))
-        if 'stack_id' in request:
-            known_ids.add(request['stack_id']['S'])
-        if 'stack_id' in current:
-            known_ids.add(current['stack_id']['S'])
-        listed_ids = {stack['StackId'] for stack in stacks}
-        for stack_id in known_ids - listed_ids:
-            stack = describe(cfn, stack_id)
-            if stack and stack['StackStatus'] != 'DELETE_COMPLETE':
-                # Exact-ID discovery must pass the same ownership checks as list discovery.
-                verify_cleanup_stack(stack, env, request_id)
-                stacks.append(stack)
-        if any(stack['StackStatus'].endswith('IN_PROGRESS') and stack['StackStatus'] not in
-               ('REVIEW_IN_PROGRESS', 'DELETE_IN_PROGRESS') for stack in stacks):
-            return
-        if current.get('status') != {'S': 'UNINITIALIZED'}:
-            require(current.get('request_id') == {'S': request_id}, 'CURRENT belongs to another cycle')
-        require(not any(stack['StackStatus'] == 'DELETE_FAILED' for stack in stacks),
-                'CloudFormation DELETE_FAILED; inspect stack events')
-        stacks.sort(key=lambda stack: stack['StackName'], reverse=True)
-        instances = inspect_instances(ec2, env)
-        ids = {stack['StackId'] for stack in stacks}
-        previous_ids = known_ids
-        volumes = {entry['S'] for entry in request.get('cleanup_volume_ids', {}).get('L', [])}
-        direct_ids = {entry['S'] for entry in request.get('cleanup_instance_ids', {}).get('L', [])}
-        resources = {item['instance_id']['S']: item for item in states if item.get('SK', {}).get('S', '').startswith('RESOURCE#') and 'instance_id' in item}
-        direct_ids.update(resources)
-        for instance in instances:
-            tags = {entry['Key']: entry['Value'] for entry in instance.get('Tags', [])}
-            require(tags.get('bootstrap-request-id') == request_id, 'Foreign cycle requires inspection')
-            if tags.get('aws:cloudformation:stack-id') not in ids | previous_ids:
-                record = resources.get(instance['InstanceId'])
-                require(control.get('propagation_backend') == {'S': 'ec2'} and record is not None
-                    and tags.get('propagation-backend') == 'ec2'
-                    and tags.get('aws:ec2launchtemplate:id') == control['launch_template_id']['S']
-                    and tags.get('aws:ec2launchtemplate:version') == control['launch_template_version']['S']
-                    and record.get('client_token') == {'S': instance.get('ClientToken', '')}
-                    and record.get('launch_template_id') == control['launch_template_id']
-                    and record.get('launch_template_version') == control['launch_template_version'],
-                    'Unrecorded or mismatched EC2 successor requires inspection')
-                direct_ids.add(instance['InstanceId'])
-            volumes.update(mapping['Ebs']['VolumeId'] for mapping in instance.get('BlockDeviceMappings', []) if 'Ebs' in mapping)
-        # Validate every recorded direct resource, including already terminated
-        # predecessors, before mutating any instance or stack.
+        require(not any('stack_id' in item for item in states), 'Legacy stack inventory requires offline cleanup')
+        resources = {item['instance_id']['S']: item for item in states if 'instance_id' in item
+                     and item.get('SK', {}).get('S', '').startswith('RESOURCE#')}
+        direct_ids = set(resources) | {v['S'] for v in request.get('cleanup_instance_ids', {}).get('L', [])}
+        direct_ids.update(item['instance_id']['S'] for item in (request, current) if 'instance_id' in item)
+        volumes = {v['S'] for v in request.get('cleanup_volume_ids', {}).get('L', [])}
+        for instance in inspect_instances(ec2, env):
+            require(instance['InstanceId'] in resources, 'Unrecorded EC2 instance requires inspection')
         for instance_id in sorted(direct_ids):
-            record = resources.get(instance_id)
-            require(record is not None and re.fullmatch('i-[0-9a-f]{17}', instance_id), 'Missing exact EC2 inventory')
-            recorded_instance(ec2, instance_id, record, control, request_id)
+            require(re.fullmatch('i-[0-9a-f]{17}', instance_id), 'Invalid EC2 inventory')
+            exact = recorded_instance(ec2, instance_id, resources.get(instance_id), control, request_id)
+            if exact:
+                volumes.update(m['Ebs']['VolumeId'] for m in exact.get('BlockDeviceMappings', []) if 'Ebs' in m)
         cleanup_update(ddb, table, request_id, {
-            'cleanup_status': {'S': 'DELETING' if stacks or direct_ids else 'VERIFYING'},
+            'cleanup_status': {'S': 'DELETING' if direct_ids else 'VERIFYING'},
             'cleanup_instance_ids': {'L': [{'S': value} for value in sorted(direct_ids)]},
-            'cleanup_stack_ids': {'L': [{'S': value} for value in sorted(ids | previous_ids)]},
             'cleanup_volume_ids': {'L': [{'S': value} for value in sorted(volumes)]}}, expected=request['cleanup_status']['S'])
         direct_pending = False
         for instance_id in sorted(direct_ids):
             cleanup_guard(ddb, table, request_id)
-            record = resources.get(instance_id)
-            exact = recorded_instance(ec2, instance_id, record, control, request_id)
+            exact = recorded_instance(ec2, instance_id, resources.get(instance_id), control, request_id)
             if exact is not None and exact['State']['Name'] != 'terminated':
                 direct_pending = True
                 if exact['State']['Name'] != 'shutting-down':
                     cleanup_guard(ddb, table, request_id)
                     ec2.terminate_instances(InstanceIds=[instance_id])
-        for stack in stacks:
-            if stack['StackStatus'] != 'DELETE_IN_PROGRESS':
-                cleanup_guard(ddb, table, request_id)
-                cfn.delete_stack(StackName=stack['StackId'], RoleARN=env['SERVICE_ROLE_ARN'],
-                    ClientRequestToken='cleanup-' + request_id + '-' + hashlib.sha256(stack['StackId'].encode()).hexdigest()[:16])
-        if stacks or direct_pending:
-            return
-        # Check recorded exact IDs as well as the paginated stack listing.
-        for stack_id in previous_ids:
-            stack = describe(cfn, stack_id)
-            require(not stack or stack['StackStatus'] == 'DELETE_COMPLETE', 'Recorded stack deletion is incomplete')
-            if stack:
-                for page in cfn.get_paginator('list_stack_resources').paginate(StackName=stack_id):
-                    require(not any(resource.get('ResourceStatus') == 'DELETE_SKIPPED'
-                                    for resource in page['StackResourceSummaries']), 'CloudFormation retained generation resources')
+        if direct_pending:
+            return  # Scheduled retry waits for actual termination.
         if direct_ids:
             import boto3
             from botocore.config import Config
@@ -1019,7 +981,7 @@ def operation_feedback(ddb, env, action, request_id, status, message, *, finishe
     command_transaction(ddb, [command_update(table, control, assignments)])
 
 
-def run_operator(ddb, cfn, s3, ec2, env, event_control=None):
+def run_operator(ddb, s3, ec2, env, event_control=None):
     consume_command(ddb, env, event_control)
     control, current, hold, request = snapshot(ddb, env['STATE_TABLE'])
     if any(control.get(field) == {'BOOL': True} for field in ('start_requested', 'stop_requested', 'cleanup_requested')):
@@ -1038,16 +1000,16 @@ def run_operator(ddb, cfn, s3, ec2, env, event_control=None):
         return
     try:
         if action == 'START':
-            process(request, ddb, cfn, s3, ec2, env)
+            process(request, ddb, s3, ec2, env)
             operation_feedback(ddb, env, action, target, 'SUBMITTED', 'Bootstrap submitted. Propagation follows its current setting.', finished=True)
         else:
-            cleanup_step(request, ddb, cfn, ec2, env)
+            cleanup_step(request, ddb, ec2, env)
             # A concurrently edited switch must not turn into a queued start after cleanup.
             consume_command(ddb, env)
             fresh = read_item(ddb, env['STATE_TABLE'], 'BOOTSTRAP', 'REQUEST')
             status = fresh.get('cleanup_status', {}).get('S', 'NEEDS_ATTENTION')
             messages = {'QUIESCING': 'Cleanup is waiting for provisioning to settle.',
-                'DELETING': 'Cleanup is deleting generation stacks.', 'VERIFYING': 'Cleanup is checking for leftover resources.',
+                'DELETING': 'Cleanup is terminating generation instances.', 'VERIFYING': 'Cleanup is checking for leftover resources.',
                 'COMPLETE': 'Cleanup complete. Ready for another start.',
                 'NEEDS_ATTENTION': 'Cleanup needs attention: ' + fresh.get('cleanup_error', {}).get('S', 'inspect Lambda logs.')}
             operation_feedback(ddb, env, action, target, status, messages.get(status, 'Cleanup is in progress.'),
@@ -1060,7 +1022,7 @@ def run_operator(ddb, cfn, s3, ec2, env, event_control=None):
                 and failed.get('status') == {'S': 'SUBMITTED'}
                 and bool(read_item(ddb, env['STATE_TABLE'], 'LOCK', 'PROVISIONING')))
             # The marker fences provisioning while stream retries or an operator
-            # recovery verify the submitted stack. Cleanup schedules never launch bootstrap.
+            # recovery verify the submitted instance. Cleanup schedules never launch bootstrap.
             if failed.get('request_id') == {'S': target} and not retry_bookkeeping:
                 paused = {**failed, 'bootstrap_requested': {'BOOL': False}, 'propagation_enabled': {'BOOL': False}}
                 command_transaction(ddb, [{'Put': {'TableName': env['STATE_TABLE'], 'Item': paused, **exact_condition(failed)}}])
@@ -1167,7 +1129,7 @@ def finish_cleanup_delivery(ddb, scheduler, env, before):
         raise
 
 
-def retry_cleanup(event, ddb, cfn, s3, ec2, scheduler, env):
+def retry_cleanup(event, ddb, s3, ec2, scheduler, env):
     request = read_item(ddb, env['STATE_TABLE'], 'BOOTSTRAP', 'REQUEST')
     request_id, token = event.get('request_id'), event.get('retry_token')
     if not isinstance(request_id, str) or not re.fullmatch('[1-9][0-9]{0,17}', request_id):
@@ -1180,9 +1142,9 @@ def retry_cleanup(event, ddb, cfn, s3, ec2, scheduler, env):
     control = read_item(ddb, env['STATE_TABLE'], 'CONTROL', 'GLOBAL')
     try:
         if control.get('active_command') == {'S': 'CLEANUP'} and control.get('active_request_id') == {'S': request_id}:
-            run_operator(ddb, cfn, s3, ec2, env)
+            run_operator(ddb, s3, ec2, env)
         else:
-            cleanup_step(request, ddb, cfn, ec2, env)
+            cleanup_step(request, ddb, ec2, env)
         fresh = read_item(ddb, env['STATE_TABLE'], 'BOOTSTRAP', 'REQUEST')
         if cleanup_active(fresh, request_id) and fresh.get('cleanup_retry_token') == {'S': token}:
             ddb.update_item(TableName=env['STATE_TABLE'], Key=key('BOOTSTRAP', 'REQUEST'),
@@ -1224,11 +1186,11 @@ def request_terminal_cleanup(ddb, env, image):
 def _handler(event, context):
     env = os.environ
     require(env['AWS_REGION'] == 'us-west-2', 'Unsupported Region')
-    ddb, cfn, s3, ec2 = [sdk_client(service)
-        for service in ('dynamodb', 'cloudformation', 's3', 'ec2')]
+    ddb, s3, ec2 = [sdk_client(service)
+        for service in ('dynamodb', 's3', 'ec2')]
     scheduler = LazyScheduler()
     if event.get('source') == 'cloud-glider.cleanup':
-        retry_cleanup(event, ddb, cfn, s3, ec2, scheduler, env)
+        retry_cleanup(event, ddb, s3, ec2, scheduler, env)
         return
     for record in event.get('Records', []):
         image = record.get('dynamodb', {}).get('NewImage', {})
@@ -1240,11 +1202,11 @@ def _handler(event, context):
             if is_terminal_trigger(record):
                 request_terminal_cleanup(ddb, env, image)
             elif is_operator_trigger(record):
-                run_operator(ddb, cfn, s3, ec2, env, image)
+                run_operator(ddb, s3, ec2, env, image)
             elif is_cleanup_trigger(record):
-                cleanup_step(image, ddb, cfn, ec2, env)
+                cleanup_step(image, ddb, ec2, env)
             else:
-                process(image, ddb, cfn, s3, ec2, env)
+                process(image, ddb, s3, ec2, env)
         finally:
             finish_cleanup_delivery(ddb, scheduler, env, before)
 

@@ -14,7 +14,7 @@ class FamilyBootstrapTests(unittest.TestCase):
         fixture.control.update(propagation_backend={"S": "ec2"}, configuration_inheritance={"BOOL": True},
             binary_fanout_enabled={"BOOL": True}, approved_account_id={"S": "111122223333"},
             launch_template_id={"S": "lt-" + "a" * 17}, launch_template_version={"S": "1"},
-            launch_template_sha256={"S": "c" * 64}, concurrency_model={"S": "EC2_DRY_RUN_THEN_RETIRE"})
+            concurrency_model={"S": "EC2_DRY_RUN_THEN_RETIRE"})
         return fixture
 
     def test_start_pins_configuration_before_bootstrap_submission(self):
@@ -44,11 +44,12 @@ class FamilyBootstrapTests(unittest.TestCase):
 
     def test_operator_start_delivers_pinned_envelope_to_seed_parameters(self):
         fixture = self.fixture()
-        with patch.object(test_cleanup.controller, "verify_ec2_template"):
-            fixture.submit('start_requested')
-        params = {p['ParameterKey']: p['ParameterValue'] for p in fixture.cfn.create_stack.call_args.kwargs['Parameters']}
-        self.assertEqual(params['ConfigurationSha256'], fixture.request['cycle_configuration_sha256']['S'])
-        self.assertTrue(json.loads(params['CycleConfiguration'])['settings']['initial_propagation_enabled'])
+        fixture.submit('start_requested')
+        startup = fixture.ec2.run_instances.call_args.kwargs['UserData']
+        config = json.loads(startup.split("<<'JSON'", 1)[1].split('JSON', 1)[0])
+        envelope = config['inherited_configuration']
+        self.assertEqual(envelope['sha256'], fixture.request['cycle_configuration_sha256']['S'])
+        self.assertTrue(envelope['settings']['initial_propagation_enabled'])
 
     def test_cleanup_waits_for_unknown_family_submission_before_deletion(self):
         fixture = test_cleanup.CleanupTests()

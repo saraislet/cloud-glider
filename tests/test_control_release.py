@@ -93,7 +93,7 @@ class FakeRelease(release.Release):
         before = self.deployed[role]
         params = release.stack_parameters(before, role, control, self.config, listener)
         previous = {p['ParameterKey']: p['ParameterValue'] for p in before['Parameters']}
-        updated = {p['ParameterKey']: p.get('ParameterValue', previous[p['ParameterKey']]) for p in params}
+        updated = {p['ParameterKey']: (p['ParameterValue'] if 'ParameterValue' in p else previous[p['ParameterKey']]) for p in params}
         if role == 'launch_template' and updated != previous:
             self.version += 1
         before['Parameters'] = [{'ParameterKey': k, 'ParameterValue': v} for k, v in updated.items()]
@@ -204,8 +204,8 @@ class CoordinatorTests(unittest.TestCase):
         before = copy.deepcopy(r.deployed['bootstrap'])
         before['RoleARN'] = 'existing-foundation-role'
         client.describe_stacks.return_value = {'Stacks': [before]}
-        template = {'Resources': {'BootstrapFunction': {'Properties': {'Code': {'ZipFile': 'old'}}},
-                                  'Unrelated': {'Type': 'AWS::Logs::LogGroup'}}}
+        template = release.bootstrap_definition()
+        template['Resources']['Unrelated'] = {'Type': 'AWS::Logs::LogGroup'}
         client.get_template.return_value = {'TemplateBody': template}
         client.create_change_set.return_value = {'Id': 'prepared-id'}
         client.describe_change_set.return_value = {'Status': 'CREATE_COMPLETE', 'Changes': [
@@ -261,7 +261,7 @@ class CoordinatorTests(unittest.TestCase):
             self.release.run()
         expected = release.generation_template_url(control)
         self.assertTrue(expected.endswith('new-seed.yaml?versionId=version%2B%2F%3D'))
-        for role in ('foundation', 'boundaries', 'bootstrap'):
+        for role in ('foundation', 'boundaries'):
             parameters = {p['ParameterKey']: p['ParameterValue'] for p in self.release.deployed[role]['Parameters']}
             self.assertEqual(parameters['ApprovedGenerationTemplateUrl'], expected)
         self.assertEqual(self.release.snapshot()[0]['launch_template_version'], {'S': '20'})
