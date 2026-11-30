@@ -1,5 +1,4 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Transform: AWS::LanguageExtensions
 Description: Isolated Cloud Glider candidate AMI smoke test; never starts propagation.
 Parameters:
   CandidateImageId:
@@ -90,7 +89,6 @@ Resources:
           shutdown -h now
 Outputs:
   SmokeResultData:
-    Value:
-      Fn::ToJsonString: !GetAtt SmokeResult.Data
+    Value: !GetAtt SmokeResult.Data
   InstanceId:
     Value: !Ref TestInstance

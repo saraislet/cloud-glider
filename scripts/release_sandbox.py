@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import uuid
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -152,8 +153,16 @@ def update(table, old, changes, remove=()):
                        'UpdateExpression': expression, **guard}}
 
 
+def generation_template_url(control):
+    return ('https://' + native(control, 'template_s3_bucket') + '.s3.us-west-2.amazonaws.com/' +
+            quote(native(control, 'template_s3_key'), safe='/') + '?versionId=' +
+            quote(native(control, 'template_s3_version_id'), safe=''))
+
+
 def stack_parameters(stack, role, control, config, listener=None):
     desired = {config['stacks'][role]['image_parameter']: native(control, 'approved_image_id')}
+    if role != 'launch_template':
+        desired['ApprovedGenerationTemplateUrl'] = generation_template_url(control)
     if role == 'launch_template':
         desired.update({parameter: native(control, field) for parameter, field in PIN_PARAMS.items()})
     if role == 'bootstrap' and listener is not None:
@@ -166,8 +175,8 @@ def stack_parameters(stack, role, control, config, listener=None):
 
 def review_changes(changes, role, restoring=False):
     allowed = {'foundation': {'DaemonRole', 'GenerationServiceRole'},
-               'boundaries': {'DaemonBoundary', 'GenerationBoundary'},
-               'bootstrap': {'BootstrapFunction', 'BootstrapTrigger'},
+               'boundaries': {'DaemonBoundary', 'GenerationBoundary', 'BootstrapBoundary'},
+               'bootstrap': {'BootstrapFunction', 'BootstrapTrigger', 'BootstrapRole'},
                'launch_template': {'GenerationLaunchTemplate'}}[role]
     if restoring:
         allowed = {'BootstrapTrigger'}
