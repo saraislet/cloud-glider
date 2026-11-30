@@ -1,83 +1,40 @@
-# 0030 — One DynamoDB release record supplies the sandbox AMI
+# 0030 — CONTROL owns the approved sandbox launch configuration
 
-**Status** Proposed
+**Status** Accepted; implementation available, live adoption requires a release receipt.
 
 ## Decision
 
-Store one immutable release record in the existing sandbox state table. Use
-`PK=RELEASE` and `SK=<release-id>`. Bind the AMI ID to its account, Region,
-full source commit, daemon archive digest and version, and smoke-test evidence.
-Use a unique release ID per build because two builds of one commit can produce
-different AMIs. Create the record conditionally. A retry must verify the
-existing record matches the proposed contents exactly.
+Keep the approved AMI, artifact identity, numeric launch-template pin and
+configuration fingerprint together in CONTROL/GLOBAL. This supersedes the
+earlier proposal for separate immutable RELEASE records. The operator selects
+the release through CONTROL; the YAML configuration contains only stable
+deployment settings. Historical RELEASE tooling remains available for old
+records but is not used by the new coordinator.
 
-The operator selects a release ID once. Release tooling reads that record
-consistently, verifies the image identity and evidence, and supplies the same
-literal AMI ID to all four CloudFormation change sets. This fits the existing
-templates and keeps the exact AMI visible during review.
+BOOTSTRAP/REQUEST references CONTROL's release revision and retains its own
+lifecycle state. The fingerprint excludes itself and transient release/operator
+status fields. Migrated START checks require READY, a valid CONTROL fingerprint,
+a matching BOOTSTRAP revision and matching deployed image identity. Legacy
+requests retain their existing fingerprint checks until offline adoption.
 
-| Sandbox stack | Existing parameter | Consumer |
-| --- | --- | --- |
-| launch-template | ApprovedImageId | EC2 launch template ImageId |
-| foundation | AllowedImageId | Image-specific IAM policy |
-| boundaries | AllowedImageId | Image-specific permissions boundary |
-| bootstrap | AllowedImageId | Seed configuration and image verification |
+CloudFormation has no native DynamoDB dynamic reference. The operator command
+`scripts/release_sandbox.sh` reads a consistent snapshot, supplies literal AMI
+parameters to all four stacks, and verifies the actual deployed values. It uses
+the existing security administration path for boundaries and release path for
+the remaining stacks. CloudFormation's resulting numeric launch-template version
+is committed back to CONTROL with its digest and BOOTSTRAP revision atomically.
 
-CloudFormation has no native DynamoDB dynamic reference. An edit in DynamoDB
-alone cannot update these deployed resources. All four change sets belong to
-one release attempt and must name the same release and image. No runtime
-DynamoDB lookup or new read permission for the guest is required.
-[AWS dynamic references](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references.html)
+Promotion occurs only while cleaned and idle. Conditional ownership, a paused
+listener and an UPDATING state block START during deployment. The final gate
+runs before READY; any incomplete or failed promotion keeps START blocked.
+Retries require inspection and explicit transfer of the failed owner's token.
+No release operation requests START, changes generation bounds, or enables
+propagation. IAM roles and permissions are not expanded by this decision.
 
-## Promotion and recovery
+The initial adoption reconciles existing stack values and CONTROL, validates
+the exact current image's guest evidence, and installs the compatible controller
+while the old listener is paused. New-sandbox foundation provisioning still
+requires an explicit seed image before its state table exists; this command
+targets adoption and promotion of the existing sandbox.
 
-Serialize promotions per sandbox and keep the existing idle and propagation
-checks. Preserve the prior active release and numeric launch-template version
-throughout change-set execution. After all four stacks finish, compare their
-actual AMI parameters and the image in the exact EC2 launch-template version
-against the immutable record. Conditionally commit the new active release ID
-on CONTROL together with the existing launch-template ID, version, digest,
-artifact pins and BOOTSTRAP fingerprint. Restore and verify the listener and
-retain the final release receipt. Publication and promotion never request START.
-
-Stack updates can finish independently. If a step fails, keep starts blocked,
-read back the actual stack states, and resume that release or reconcile the
-changed stacks to the prior release. A failed final verification leaves the
-deployment incomplete. A retry or rollback must verify the actual EC2 version
-returned by CloudFormation, including when restoring a previous AMI creates
-a new numeric version.
-
-## Adoption
-
-For the existing sandbox, first reconcile the deployed stack parameters, EC2
-version and CONTROL pins. Backfill the verified current release as the rollback
-baseline before using this workflow for a candidate. For a new sandbox the
-foundation creates the state table, so its initial provisioning still needs
-an explicit, verified seed AMI. Record that baseline once the table exists.
-Restrict release-record writes and promotion to the operator release path and
-preserve security administration of the boundary stack.
-
-Acceptance checks cover inconsistent AMI inputs before execution, conflicting
-release IDs, partial stack failure, a concurrent promotion, idempotent retry,
-and rollback to a prior image with a new numeric launch-template version.
-
-## Available tooling
-
-`scripts/shared_ami_release.py --profile PROFILE publish MANIFEST.json` checks
-the sandbox account, AMI metadata and source tag, versioned S3 archive digest,
-and retained guest PASS from the deleted smoke stack before conditionally
-publishing the immutable item. The JSON manifest has string fields
-`release_id`, `account`, `region`, `image_id`, `source_commit`, `daemon_sha256`,
-`daemon_artifact_bucket`, `daemon_artifact_key`, `daemon_artifact_version_id`,
-and `smoke_stack_id`.
-
-Use the same tool with `resolve RELEASE_ID` to obtain the four stack image
-parameters from one consistent read. Pass `--change-sets REQUESTS.json` to
-fill the image parameter in four prepared change-set requests. An explicit
-conflicting image fails preparation. The read-only completion gate accepts
-`--release-id` and checks the deployed stacks, template version, artifact tuple,
-and CONTROL's `active_release_id` against the selected release. The original
-explicit-pin gate remains available for releases that predate these records.
-
-These commands cover publication, input resolution, and verification. The
-coordinated promotion transaction and change-set execution are still proposed.
+See [the configuration, migration and recovery runbook](../control-release.md).

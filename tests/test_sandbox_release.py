@@ -38,6 +38,26 @@ class SandboxReleaseTests(unittest.TestCase):
     def test_consistent_idle_release(self):
         self.check()
 
+    def test_control_owned_fingerprint_and_pending_gate_keep_start_blocked(self):
+        self.control.update(release_revision={'S': 'revision'}, release_status={'S': 'UPDATING'},
+                            release_token={'S': 'owner'}, approved_image_id={'S': 'ami-test'})
+        self.control['control_sha256'] = {'S': fingerprint(self.control)}
+        self.request.pop('control_sha256')
+        self.request['control_revision'] = {'S': 'revision'}
+        with self.assertRaises(ValueError):
+            self.check()
+        for token in ('other-owner', 'owner'):
+            if token == 'owner':
+                verify_pins(self.control, self.request, self.current, {}, self.launch, self.config,
+                            self.mapping, 'ami-test', 'digest', 'commit', pending_token=token)
+            else:
+                with self.assertRaisesRegex(ValueError, 'ownership'):
+                    verify_pins(self.control, self.request, self.current, {}, self.launch, self.config,
+                                self.mapping, 'ami-test', 'digest', 'commit', pending_token=token)
+        self.assertEqual(self.control['release_status'], {'S': 'UPDATING'})
+        self.control['release_status'] = {'S': 'READY'}
+        self.check()
+
     def test_incomplete_or_live_release_rejected(self):
         cases = [('mapping', 'State', 'Disabled'), ('mapping', 'LastProcessingResult', 'Error'),
                  ('launch', 'ImageId', 'ami-old'), ('config', 'daemon_artifact_sha256', 'old'),

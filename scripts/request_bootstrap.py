@@ -26,8 +26,27 @@ def operator_defaults():
     }
 
 def fingerprint(control):
-    approved = {k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {'propagation_enabled', 'updated_at', 'updated_by'}}
+    approved = {k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {'propagation_enabled', 'updated_at', 'updated_by', 'control_sha256', 'release_status', 'release_token'}}
     return hashlib.sha256(json.dumps(approved, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def approval_reference(control):
+    """New releases keep their fingerprint on CONTROL; lifecycle records name a revision."""
+    if 'release_revision' in control:
+        if (not control['release_revision'].get('S') or
+                control.get('release_status') != {'S': 'READY'} or
+                control.get('control_sha256') != {'S': fingerprint(control)}):
+            raise ValueError('CONTROL release is incomplete or its fingerprint differs')
+        return {'control_revision': control['release_revision']}
+    return {'control_sha256': {'S': fingerprint(control)}}
+
+
+def approval_matches(control, request):
+    try:
+        return (not ('release_revision' in control and 'control_sha256' in request) and
+                all(request.get(k) == v for k, v in approval_reference(control).items()))
+    except ValueError:
+        return False
 
 
 def build_transaction(table, control, operator, request_id, now):
@@ -42,7 +61,7 @@ def build_transaction(table, control, operator, request_id, now):
         'cleanup_status': {'S': 'IDLE'}, 'schema_version': {'S': '2'},
         'request_id': {'S': request_id}, 'requested_by': {'S': operator},
         'requested_at': {'S': datetime.fromtimestamp(now, timezone.utc).isoformat()},
-        'control_sha256': {'S': fingerprint(control)},
+        **approval_reference(control),
     }
     approved = {k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {'PK', 'SK', 'propagation_enabled', 'updated_at', 'updated_by'}}
     if not approved:
@@ -96,7 +115,7 @@ def main(argv=None):
     if existing:
         if (existing.get('status') == {'S': 'READY'}
                 and existing.get('bootstrap_requested') == {'BOOL': False}
-                and existing.get('control_sha256') == {'S': fingerprint(control)}
+                and approval_matches(control, existing)
                 and existing.get('schema_version') == {'S': '2'}
                 and existing.get('cleanup_requested') == {'BOOL': False}
                 and existing.get('cleanup_status', {}).get('S') in ('IDLE', 'COMPLETE')

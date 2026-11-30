@@ -1,0 +1,127 @@
+# Release the sandbox from CONTROL
+
+`config/sandbox-release.yaml` contains account, Region, AWS profile names, stacks,
+table keys and artifact/evidence locations. It contains no AMI, artifact version,
+numeric launch pin or fingerprint. It deliberately supports the existing sandbox
+only and cannot redirect deployment to arbitrary accounts or stacks.
+
+Install the operator dependencies once, using Python 3.10 or newer:
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r scripts/requirements-release.txt
+```
+
+The wrapper finds `.venv/bin/python` automatically. `GLIDER_RELEASE_PYTHON` can
+select another installed interpreter. Then apply a release with:
+
+```sh
+./scripts/release_sandbox.sh
+```
+
+Add `--plan` to validate the live idle state, image, deleted guest smoke and
+versioned artifacts and write a plan without AWS writes. The script never
+requests START or enables propagation.
+
+## Authoritative record
+
+`cloud-glider-sandbox-state`, `PK=CONTROL`, `SK=GLOBAL` owns:
+
+- `approved_image_id`: approved AMI for all four stacks.
+- Existing `daemon_artifact_*`, `template_s3_*`, `template_sha256`,
+  `template_build_id`, `desired_bootstrap_version`, and `desired_template_version`.
+- Existing `launch_template_id`, numeric string `launch_template_version`, and
+  `launch_template_sha256`.
+- `smoke_stack_id`: exact deleted smoke stack ARN, retaining explicit guest PASS
+  for this AMI and archive digest.
+- `release_revision`: coordinator-assigned revision identifying the approval.
+- `control_sha256`: fingerprint of the approved CONTROL configuration, excluding
+  itself, existing operational fields, `release_status` and `release_token`.
+- `release_status`: `UPDATING` or `READY`; `release_token` fences the release owner.
+
+BOOTSTRAP owns lifecycle state and `control_revision`, a reference to
+CONTROL's `release_revision`. It no longer owns a separate `control_sha256` for
+migrated releases. Existing immutable cycle snapshots and their integrity hashes
+remain evidence; they are not another editable release source.
+
+CloudFormation and EC2 retain deployed copies. The coordinator generates their
+inputs from one CONTROL snapshot, checks the results and writes CloudFormation's
+resulting numeric version back to CONTROL. A DynamoDB edit alone does not update
+the stacks.
+
+## Initial migration
+
+Existing records and deployed controllers remain supported until migration.
+The first apply needs the exact deleted smoke stack ARN for the current image:
+
+```sh
+./scripts/release_sandbox.sh --plan --adopt-current DELETED_SMOKE_STACK_ARN
+./scripts/release_sandbox.sh --adopt-current DELETED_SMOKE_STACK_ARN
+```
+
+Adoption proves all four stacks agree on the current AMI and that CONTROL's
+numeric version, userdata and digest match. It verifies the AMI source tag,
+metadata, archive bytes, seed-template bytes and retained smoke signal. It pauses
+the old listener and installs the compatible controller before atomically
+introducing the new CONTROL fields. The listener UUID is preserved. No AMI
+rebuild, instance replacement or trial is needed.
+
+The bootstrap update uses the live template, replacing only the function's
+inline source with checked-out `bootstrap/handler.py`. Other stacks retain their
+deployed templates. Unrelated parameters and resources are preserved. Only the
+expected image policies, bootstrap function/listener and existing launch template
+may be modified. Resource additions, deletions and replacements are rejected.
+Existing Release and SecurityAdmin roles remain separate; no IAM permissions are
+created or broadened.
+
+## Subsequent promotion
+
+After building and smoke-testing a candidate and publishing its versioned
+artifacts, stage its approved image, artifact tuple, source commit and smoke ARN
+on CONTROL through the existing conditional operator path while idle. Preserve
+the current numeric launch pin until CloudFormation returns the new version.
+Changing approved settings invalidates the stored fingerprint and blocks START
+until the release command verifies and finalizes the configuration. Do not
+manually recompute the fingerprint or mark a release READY.
+
+The command checks idle CURRENT, cleaned BOOTSTRAP, no HOLD, no pending command,
+and empty generation records and instance inventory. A conditional transaction
+claims CONTROL as UPDATING, comparing snapshots and guarding absent fields.
+It pauses the listener, updates the four stacks, verifies every pin and userdata
+field, then atomically writes the numeric launch pin, fingerprint and BOOTSTRAP
+revision. It restores the listener and runs the full release gate while START
+is still blocked. Only a successful gate permits the conditional transition to
+READY. Generation bounds and propagation switches are preserved.
+
+Receipts, original stack parameters, original state, change sets and failures
+are owner-only files in `.artifacts/sandbox-release/<attempt>/`.
+`propagation-ready.json` is written only after verification and promotion.
+Recheck an already promoted release with:
+
+```sh
+.venv/bin/python scripts/verify_sandbox_release.py \
+  --profile glider-observe --from-control \
+  --receipt .artifacts/release-recheck.json
+```
+
+## Interrupted or failed release
+
+A failure after ownership is claimed leaves UPDATING and blocks START, even if
+some stacks completed or the listener was restored. A normal rerun refuses to
+take ownership. Inspect the private evidence, stack states and active AWS
+operations. Wait for stacks to settle and stop the previous release process
+before using its recorded token:
+
+```sh
+./scripts/release_sandbox.sh --resume PREVIOUS_RELEASE_TOKEN
+```
+
+Resume conditionally replaces the token, revalidates evidence, and reconciles
+all stacks to CONTROL. Matching stacks are no-ops. A rollback is an inspected
+promotion of prior verified pins from retained evidence; never copy an old
+numeric version over CloudFormation's actual returned version. The tool does
+not automatically roll back partially updated stacks or recover active incidents.
+
+Local validation is not deployment. Live adoption needs its own passing release
+receipt. Tests cover legacy compatibility, stale approvals, concurrent requests,
+partial stack failure, final gate failure, retry and numeric version reconciliation.

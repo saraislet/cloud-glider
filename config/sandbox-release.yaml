@@ -1,0 +1,43 @@
+schema_version: 1
+
+aws:
+  account_id: "482268323955"
+  region: us-west-2
+  profiles:
+    observer: glider-observe
+    release: glider-release
+    security: glider-security
+
+control:
+  table: cloud-glider-sandbox-state
+  key: {PK: CONTROL, SK: GLOBAL}
+
+bootstrap:
+  table: cloud-glider-sandbox-state
+  key: {PK: BOOTSTRAP, SK: REQUEST}
+
+stacks:
+  foundation:
+    name: cloud-glider-sandbox
+    image_parameter: AllowedImageId
+    profile: release
+  boundaries:
+    name: cloud-glider-sandbox-boundaries
+    image_parameter: AllowedImageId
+    profile: security
+  bootstrap:
+    name: cloud-glider-sandbox-bootstrap
+    image_parameter: AllowedImageId
+    profile: release
+    listener_parameter: BootstrapTriggerEnabled
+  launch_template:
+    name: cloud-glider-sandbox-launch-template
+    image_parameter: ApprovedImageId
+    profile: release
+
+artifacts:
+  bucket: cloud-glider-sandbox-482268323955-us-west-2-artifacts
+  prefix: generation/
+
+evidence:
+  directory: .artifacts/sandbox-release/
