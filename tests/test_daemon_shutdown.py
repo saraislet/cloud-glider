@@ -42,8 +42,11 @@ class Daemon:
 def configure(*args):
     timing._exporter = Exporter(Client(), 'group', 'stream', {'instance_id': 'i-test'})
 namespace = entry['main'].__globals__
-namespace.update(DaemonConfig=SimpleNamespace(load=lambda path: SimpleNamespace(generation='000000', request_id='1')),
-                 AwsSdkGateway=lambda config: Gateway(), Daemon=Daemon, configure_export=configure)
+from cloud_glider import daemon as runtime, aws_sdk
+runtime.DaemonConfig = SimpleNamespace(load=lambda path: SimpleNamespace(generation='000000', request_id='1'))
+runtime.Daemon = Daemon
+aws_sdk.AwsSdkGateway = lambda config: Gateway()
+namespace.update(configure_export=configure)
 sys.argv = ['cloud-glider', '--config', sys.argv[3]]
 entry['main']()
 '''

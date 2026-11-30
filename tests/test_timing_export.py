@@ -26,6 +26,28 @@ class TimingExportTests(unittest.TestCase):
         digest=hashlib.sha256()
         for r in records: digest.update(json.dumps(r,sort_keys=True,separators=(',',':')).encode()+b'\n'); self.assertNotIn('parameters',r); self.assertNotIn('exception',r)
         self.assertEqual(marker['sha256'],digest.hexdigest())
+    def test_two_read_workers_preserve_receipt_sequences_and_digest(self):
+        sink = Sink()
+        export = Exporter(sink, 'group', 'stream', {}, interval=.001)
+        barrier = threading.Barrier(2, timeout=2)
+        def worker():
+            barrier.wait()
+            for _ in range(100):
+                export.enqueue({'event': 'api_timing', 'operation': 'describe_instances'})
+        workers = [threading.Thread(target=worker) for _ in range(2)]
+        for worker_thread in workers: worker_thread.start()
+        for worker_thread in workers: worker_thread.join(2)
+        self.assertTrue(all(not t.is_alive() for t in workers))
+        self.assertTrue(export.close(1))
+        records, marker = sink.records[:-1], sink.records[-1]
+        self.assertEqual([r['sequence'] for r in records], list(range(1, 201)))
+        self.assertEqual(marker['accepted'], 200)
+        self.assertTrue(marker['complete'])
+        digest = hashlib.sha256()
+        for record in records:
+            digest.update(json.dumps(record, sort_keys=True, separators=(',', ':')).encode() + b'\n')
+        self.assertEqual(marker['sha256'], digest.hexdigest())
+
     def test_hung_sink_bounds_enqueue_memory_and_shutdown(self):
         release=threading.Event()
         class Hung(Sink):

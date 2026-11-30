@@ -1,6 +1,7 @@
 """Exercise the actual launch-template script with a baked runtime fixture."""
 
 import os
+import importlib.util
 from pathlib import Path
 import re
 import subprocess
@@ -104,3 +105,45 @@ class Ec2BakedBootTests(unittest.TestCase):
         result, calls = self.boot(verifier_status=1, script_override=script)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, "")
+
+    def test_actual_inherited_seed_hook_starts_only_after_verification(self):
+        script = textwrap.dedent(
+            (ROOT / "cfn/ec2-seed.yaml").read_text()
+            .split("Fn::Base64: !Sub |\n", 1)[1]
+            .split("\n        - !Ref AWS::NoValue", 1)[0]
+        ).replace("${CycleConfiguration}", "{}")
+        self.assertTrue(script.startswith("#cloud-boothook\n#!/bin/bash"))
+        self.assertLess(script.index("mv /etc/cloud-glider/bootstrap.json.pending"),
+                        script.index("--context user_data"))
+        for manifest, status in ((True, 0), (False, 0), (True, 1)):
+            with self.subTest(manifest=manifest, status=status):
+                result, calls = self.boot(manifest, status, script)
+                if manifest and not status:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(calls.strip(), "start --no-block cloud-glider.service")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(calls, "")
+
+class UserDataEntryTimingTests(unittest.TestCase):
+    def test_valid_shell_marker_preserves_original_time_without_inventing_duration(self):
+        spec = importlib.util.spec_from_file_location("verify_entry", ROOT / "ami/files/verify_image.py")
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        record = verifier.user_data_entry_record({"CLOUD_GLIDER_USER_DATA_UPTIME": "12.25",
+                                                 "CLOUD_GLIDER_USER_DATA_EPOCH": "1700000000.5"})
+        self.assertEqual(record["boot_elapsed_seconds"], 12.25)
+        self.assertEqual(record["timestamp"], "2023-11-14T22:13:20.500000+00:00")
+        self.assertNotIn("duration_seconds", record)
+        for bad in ({}, {"CLOUD_GLIDER_USER_DATA_UPTIME": "nan", "CLOUD_GLIDER_USER_DATA_EPOCH": "1"},
+                    {"CLOUD_GLIDER_USER_DATA_UPTIME": "-1", "CLOUD_GLIDER_USER_DATA_EPOCH": "1"}):
+            self.assertIsNone(verifier.user_data_entry_record(bad))
+
+    def test_entry_capture_precedes_configuration_and_verification(self):
+        for path in ("cfn/launch-template.yaml", "cfn/generation.yaml", "cfn/ec2-seed.yaml",
+                     "daemon/cloud_glider/inherited.py"):
+            with self.subTest(path=path):
+                script = (ROOT / path).read_text()
+                marker = script.index("export CLOUD_GLIDER_USER_DATA_EPOCH=$EPOCHREALTIME")
+                self.assertLess(marker, script.index('test "$(uname -m)"'))
+                self.assertLess(marker, script.index("cat >/etc/cloud-glider/bootstrap.json"))

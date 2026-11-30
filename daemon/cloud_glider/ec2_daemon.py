@@ -57,7 +57,9 @@ REQUIRED_CONTROL_FIELDS = {
 }
 
 
-from .daemon import SafetyViolation, TransientFailure
+from .errors import SafetyViolation, TransientFailure
+from .timing import span
+from concurrent.futures import ThreadPoolExecutor
 
 
 @dataclasses.dataclass(frozen=True)
@@ -174,7 +176,9 @@ class Ec2Daemon:
         sleep: Callable = time.sleep,
         logger: Callable = print,
         timing_clock: Callable = time.monotonic,
+        overlap_validation_reads: bool = False,
     ):
+        self.overlap_validation_reads = overlap_validation_reads
         self.timing_clock = timing_clock
         self.config, self.gateway = config, gateway
         self.clock, self.sleep, self.logger = clock, sleep, logger
@@ -359,6 +363,25 @@ class Ec2Daemon:
             "daemon_artifact_sha256": c.daemon_artifact_sha256,
         }
 
+    def _validated_self_instance(self, control: dict) -> dict | None:
+        """Join exactly two reads before using template state or instance data.
+
+        Clients are initialized before this scope. Only template validation writes
+        gateway template state; instance description does not consume that state.
+        Scope exit drains both reads even on failure. SDK request timeouts apply;
+        Python futures do not cancel in-flight network requests.
+        """
+        mode = "overlap" if self.overlap_validation_reads else "serial"
+        with span("self_validation_reads_" + mode, sink=self.logger):
+            if not self.overlap_validation_reads:
+                self.gateway.verify_launch_template(control)
+                return self.gateway.describe_instance(self.gateway.instance_id)
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="glider-read") as pool:
+                template = pool.submit(self.gateway.verify_launch_template, control)
+                instance = pool.submit(self.gateway.describe_instance, self.gateway.instance_id)
+                template.result()  # Preserve serial template-error precedence.
+                return instance.result()
+
     def verify_self(self) -> None:
         self.config.validate()
         if self.gateway.instance_id != self.config.instance_id:
@@ -367,8 +390,7 @@ class Ec2Daemon:
             )
         control, _ = self.gateway.read_control_and_hold()
         control = self._validated_control(control)
-        self.gateway.verify_launch_template(control)
-        instance = self.gateway.describe_instance(self.gateway.instance_id)
+        instance = self._validated_self_instance(control)
         if not instance:
             raise TransientFailure("own instance is missing")
         self.gateway.verify_instance(
@@ -559,8 +581,7 @@ class Ec2Daemon:
         started_at = int(self.clock())
         if not self._candidate_parent_matches(current):
             raise TransientFailure("candidate parent ownership differs")
-        self.gateway.verify_launch_template(control)
-        own = self.gateway.describe_instance(self.gateway.instance_id)
+        own = self._validated_self_instance(control)
         if not own or own["State"]["Name"] != "running":
             raise TransientFailure("candidate instance is unavailable")
         self.gateway.verify_instance(
@@ -816,8 +837,7 @@ class Ec2Daemon:
         # Freshness gated handoff; the resulting retirement authorization is durable.
         if current.get("retirement_completed") is True:
             return True
-        self.gateway.verify_launch_template(control)
-        own = self.gateway.describe_instance(self.gateway.instance_id)
+        own = self._validated_self_instance(control)
         if not own or own["State"]["Name"] != "running":
             raise TransientFailure(
                 "current instance health is ambiguous before retirement"

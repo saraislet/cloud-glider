@@ -60,7 +60,7 @@ class Ec2SdkTests(unittest.TestCase):
     def setUp(self):
         self.cfg = config()
         with patch(
-            "cloud_glider.aws_sdk._imds",
+            "cloud_glider.sdk_common._imds",
             side_effect=[
                 self.cfg.instance_id,
                 json.dumps({"region": "us-west-2", "accountId": "111122223333"}),

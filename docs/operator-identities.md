@@ -191,20 +191,42 @@ Existing GliderManager IAM and SSO identities still worked, including an actual
 CONTROL read through the retained SSO source. Original permission-set policies
 and assignments, member-account grants and inspected trusts remained unchanged.
 There were no matching live generation instances for the cleanup termination
-DryRun. PR #25 remains unmerged, and no propagation trial was started by this
-migration. All existing broad grants remain in place.
+DryRun. Anna Sarai merged PR #25 on October 7. No propagation trial was started
+by this migration. All existing broad grants remain in place.
 
-The remaining operational evidence is distinct from successful role assumption:
+Operational evidence reviewed on October 9 includes the completed release-32
+build, smoke test, publication, deployment and request-24 trial run by the
+separately authorized release chat. Private receipts and command attribution are
+recorded in `.artifacts/identity-split/migration-review-20261009.json`. Successful
+normal cleanup verified termination of 63 instances and removal of their volumes
+and network interfaces. This establishes normal controller cleanup; it does not
+establish direct exceptional resource deletion.
 
 | Replacement path | Evidence so far | Still required before removing the corresponding grant |
 | --- | --- | --- |
-| Observer | Actual SSO role, state/Streams, logs, artifacts and quota reads | Any additional reader workflow that currently relies on GliderManager |
-| Operator | SSO assumption and forced conditional-failure authorization | Supported lifecycle commands and normal controller cleanup during approved operations |
+| Observer | Actual SSO role, state/Streams, logs, artifacts, quota reads, live observation and post-cleanup verification | Any additional reader workflow identified by the current broad-grant inventory |
+| Operator | Actual START and completed normal controller cleanup through glider-operate | HOLD and any other required command paths identified by the current grant inventory |
 | StateRecovery | SSO assumption, conditional submission/HOLD probes and ownership-write denial | Justified recovery with exact cycle, rejection and physical-inventory evidence |
-| ExceptionalCleanup | SSO assumption and repair denial; termination DryRun untested without a matching generation | Justified verified generation and residual-resource cleanup |
-| ImageBuilder | Replacement smoke launches, first smoke-stack deletion and physical cleanup readback; actual console reads and guest success markers | A complete Packer build and cleanup under the replacement, plus a complete smoke workflow through that identity; the earlier Packer build used the old build role |
-| Release | SSO assumption, template validation and conditional authorization | Approved immutable publication, reviewed deployment and idle release-pin coordination |
-| SecurityAdmin | SSO assumption, policy validation and scope simulation | Required administrative replacement workflows during explicitly approved IAM operations |
+| ExceptionalCleanup | Actual residual status-alarm cleanup through glider-cleanup | Justified direct generation, volume and disposable-stack deletion where required |
+| ImageBuilder | Complete Packer build, isolated smoke launch, guest success and console collection, stack deletion and physical cleanup through glider-build | Any additional builder workflow identified by the current grant inventory |
+| Release | Immutable publication, reviewed deployment and idle release-pin coordination through glider-release | Any additional release workflow identified by the current grant inventory |
+| SecurityAdmin | Boundary-stack change-set creation and execution through glider-security | Other required IAM administration workflows identified by the current grant inventory |
+
+On October 9, refreshed validation passed for both SSO sources, all seven task
+roles and retained GliderManager IAM and SSO access. The current grant inventory
+also records additional ConsoleMe assumption statements and trust statements on
+five operational roles. These additions were preserved. No broad grants were
+removed; StateRecovery and required direct exceptional deletion evidence remain
+pending. Private readback and validation receipts are recorded in
+`.artifacts/identity-split/finish-review-20261009.json`.
+
+Before removing grants, refresh both SSO source identities, all seven task-role
+assumptions and retained GliderManager access. Inventory current direct, group
+and SSO grants, map each proposed removal to successful replacement receipts,
+and save the exact policy documents and attachments needed for administrative
+rollback. Remove only a reviewed increment after its required paths have passed,
+then verify replacement and recovery access before proceeding. Coordinate the
+removal window with other chats so an active build or release is not interrupted.
 
 Do not manufacture an incident, delete resources or start a propagation trial
 solely to fill this table. Check other chats' active operations and obtain the

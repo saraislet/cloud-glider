@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from .daemon import SafetyViolation, TransientFailure
+from .errors import SafetyViolation, TransientFailure
 from .inherited import child_paths, digest, specification, validate
 from .timing import emit
 

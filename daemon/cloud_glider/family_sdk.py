@@ -6,10 +6,10 @@ import random
 import hashlib
 import json
 from datetime import datetime, timezone
-from .daemon import SafetyViolation, TransientFailure
-from .aws_sdk import _av, _ddb_item, _item
+from .errors import SafetyViolation, TransientFailure
+from .sdk_common import _av, _ddb_item, _item
 from .ec2_sdk import Ec2SdkGateway
-from .timing import family_milestone
+from .timing import family_milestone, span
 from .inherited import child_paths, specification, user_data, validate
 
 
@@ -101,8 +101,11 @@ class FamilySdkGateway(Ec2SdkGateway):
         self.config.validate()
         if self.instance_id != self.config.instance_id or self.account_id != self.settings["approved_account_id"] or self.region != self.settings["approved_region"]:
             raise SafetyViolation("SELF_IDENTITY_MISMATCH", "IMDS account/Region/instance differs")
-        self.verify_launch_template(self.settings)
-        self.verify_instance(self.describe_instance(self.instance_id), self.own_spec())
+        instance = self._validated_self_instance(self.settings)
+        if not instance:
+            raise TransientFailure("own instance is missing")
+        with span("instance_identity_validation"):
+            self.verify_instance(instance, self.own_spec())
 
     def initialize_node(self):
         node = self.read_node(self.config.node_path)

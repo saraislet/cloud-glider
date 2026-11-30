@@ -6,7 +6,7 @@ The baked EC2 Launch Template currently configures and starts the daemon from
 cloud-init final-stage shell user data. Move that small script to a cloud boothook,
 which runs in the network stage before cloud-init modules. Apply the same early header, atomic config publication and nonblocking start to
 `inherited.user_data`, because family successors override Launch Template user
-data. Keep the CloudFormation S3/download path in its existing final stage.
+data. Inherited seeds also override it in `cfn/ec2-seed.yaml`; publish the same hook changes in that approved seed template. Keep the CloudFormation S3/download path in its existing final stage.
 
 Publish bootstrap.json with an atomic rename and retain both image-verification
 contexts. Queue `systemctl start --no-block` only after successful verification.
