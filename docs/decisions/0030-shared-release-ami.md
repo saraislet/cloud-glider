@@ -60,3 +60,24 @@ preserve security administration of the boundary stack.
 Acceptance checks cover inconsistent AMI inputs before execution, conflicting
 release IDs, partial stack failure, a concurrent promotion, idempotent retry,
 and rollback to a prior image with a new numeric launch-template version.
+
+## Available tooling
+
+`scripts/shared_ami_release.py --profile PROFILE publish MANIFEST.json` checks
+the sandbox account, AMI metadata and source tag, versioned S3 archive digest,
+and retained guest PASS from the deleted smoke stack before conditionally
+publishing the immutable item. The JSON manifest has string fields
+`release_id`, `account`, `region`, `image_id`, `source_commit`, `daemon_sha256`,
+`daemon_artifact_bucket`, `daemon_artifact_key`, `daemon_artifact_version_id`,
+and `smoke_stack_id`.
+
+Use the same tool with `resolve RELEASE_ID` to obtain the four stack image
+parameters from one consistent read. Pass `--change-sets REQUESTS.json` to
+fill the image parameter in four prepared change-set requests. An explicit
+conflicting image fails preparation. The read-only completion gate accepts
+`--release-id` and checks the deployed stacks, template version, artifact tuple,
+and CONTROL's `active_release_id` against the selected release. The original
+explicit-pin gate remains available for releases that predate these records.
+
+These commands cover publication, input resolution, and verification. The
+coordinated promotion transaction and change-set execution are still proposed.
