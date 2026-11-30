@@ -12,11 +12,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.request_bootstrap import fingerprint, approval_matches
 from scripts.shared_ami_release import STACK_PARAMS, resolve
 from scripts.validate_baked_ami import validate as validate_image
+from scripts.release_sandbox import generation_template_url
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def verify_template_approvals(stacks, control):
+    expected = generation_template_url(control)
+    for suffix in ('', '-boundaries', '-bootstrap'):
+        parameters = {p['ParameterKey']: p['ParameterValue'] for p in stacks[suffix]['Parameters']}
+        require(parameters.get('ApprovedGenerationTemplateUrl') == expected,
+                'Stack seed-template approval differs: ' + (suffix or '-foundation'))
 
 
 def verify_pins(control, request, current, hold, launch, config, mapping, image_id, digest, commit,
@@ -135,6 +144,7 @@ def main():
         return d.get_item(TableName='cloud-glider-sandbox-state',
                           Key={'PK': {'S': pk}, 'SK': {'S': sk}}, ConsistentRead=True).get('Item', {})
     control, request = get('CONTROL'), get('BOOTSTRAP', 'REQUEST')
+    verify_template_approvals(stacks, control)
     require(selected_control is None or selected_control == control, 'CONTROL changed during collection')
     current, hold = get('CURRENT'), get('HOLD', 'ACTIVE')
     out = {x['OutputKey']: x['OutputValue'] for x in stacks['-launch-template']['Outputs']}

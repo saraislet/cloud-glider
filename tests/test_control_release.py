@@ -70,6 +70,8 @@ class FakeRelease(release.Release):
         self.deployed = {}
         for role, cfg in self.config['stacks'].items():
             params = {cfg['image_parameter']: release.native(control, 'approved_image_id'), 'Unrelated': 'preserved'}
+            if role != 'launch_template':
+                params['ApprovedGenerationTemplateUrl'] = release.generation_template_url(control)
             if role == 'launch_template':
                 params.update({p: release.native(control, f) for p, f in release.PIN_PARAMS.items()})
             if role == 'bootstrap':
@@ -249,6 +251,19 @@ class CoordinatorTests(unittest.TestCase):
             parameters = {p['ParameterKey']: p['ParameterValue'] for p in stack['Parameters']}
             self.assertEqual(parameters[release.STACKS[role][1]], 'ami-' + '9' * 17)
             self.assertEqual(parameters['Unrelated'], 'preserved')
+        self.assertEqual(self.release.snapshot()[0]['launch_template_version'], {'S': '20'})
+
+    def test_new_seed_version_updates_all_three_policy_approvals(self):
+        control = self.release.ddb.items[('CONTROL', 'GLOBAL')]
+        control['template_s3_key'] = {'S': 'generation/new-seed.yaml'}
+        control['template_s3_version_id'] = {'S': 'version+/='}
+        with patch.object(release.subprocess, 'run', side_effect=self.gate):
+            self.release.run()
+        expected = release.generation_template_url(control)
+        self.assertTrue(expected.endswith('new-seed.yaml?versionId=version%2B%2F%3D'))
+        for role in ('foundation', 'boundaries', 'bootstrap'):
+            parameters = {p['ParameterKey']: p['ParameterValue'] for p in self.release.deployed[role]['Parameters']}
+            self.assertEqual(parameters['ApprovedGenerationTemplateUrl'], expected)
         self.assertEqual(self.release.snapshot()[0]['launch_template_version'], {'S': '20'})
 
 

@@ -4,7 +4,8 @@ import json
 import unittest
 
 from scripts.request_bootstrap import fingerprint
-from scripts.verify_sandbox_release import smoke_result, smoke_signal_result, verify_pins
+from scripts.verify_sandbox_release import smoke_result, smoke_signal_result, verify_pins, verify_template_approvals
+from scripts.release_sandbox import generation_template_url
 
 
 class SandboxReleaseTests(unittest.TestCase):
@@ -37,6 +38,17 @@ class SandboxReleaseTests(unittest.TestCase):
 
     def test_consistent_idle_release(self):
         self.check()
+
+    def test_stale_seed_approval_in_any_stack_fails_completion(self):
+        expected = generation_template_url(self.control)
+        stacks = {suffix: {'Parameters': [{'ParameterKey': 'ApprovedGenerationTemplateUrl',
+                   'ParameterValue': expected}]} for suffix in ('', '-boundaries', '-bootstrap')}
+        verify_template_approvals(stacks, self.control)
+        for suffix in stacks:
+            stale = copy.deepcopy(stacks)
+            stale[suffix]['Parameters'][0]['ParameterValue'] = 'stale-version'
+            with self.subTest(stack=suffix), self.assertRaisesRegex(ValueError, 'seed-template approval'):
+                verify_template_approvals(stale, self.control)
 
     def test_control_owned_fingerprint_and_pending_gate_keep_start_blocked(self):
         self.control.update(release_revision={'S': 'revision'}, release_status={'S': 'UPDATING'},

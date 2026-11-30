@@ -44,7 +44,11 @@ CONTROL's `release_revision`. It no longer owns a separate `control_sha256` for
 migrated releases. Existing immutable cycle snapshots and their integrity hashes
 remain evidence; they are not another editable release source.
 
-CloudFormation and EC2 retain deployed copies. The coordinator generates their
+CloudFormation and EC2 retain deployed copies. The coordinator also derives
+`ApprovedGenerationTemplateUrl` from CONTROL's exact seed-template bucket, key
+and version and supplies it to the foundation, boundary and bootstrap stacks.
+The release gate verifies all three deployed URL approvals; an AMI-only update
+cannot qualify a changed seed template. The coordinator generates their
 inputs from one CONTROL snapshot, checks the results and writes CloudFormation's
 resulting numeric version back to CONTROL. A DynamoDB edit alone does not update
 the stacks.
