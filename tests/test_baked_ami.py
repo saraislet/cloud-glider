@@ -107,7 +107,7 @@ class ImageMetadataTests(unittest.TestCase):
 
 class BakedRuntimeTests(unittest.TestCase):
     def setUp(self):
-        with patch.dict(sys.modules, {'verify_image': verifier}):
+        with patch.object(sys, 'path', [str(ROOT / 'ami/files'), *sys.path]):
             self.smoke = load('image_smoke', 'ami/files/smoke_test.py')
         self.prefix = patch.object(self.smoke.sys, 'prefix', '/opt/cloud-glider/venv')
         self.prefix.start()
