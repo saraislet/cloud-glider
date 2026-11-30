@@ -57,6 +57,20 @@ def verify_bootstrap_contract(template, boundaries):
     return hashlib.sha256(code.encode()).hexdigest()
 
 
+def verify_listener(mapping):
+    require(mapping.get('State') == 'Enabled' and mapping.get('LastProcessingResult') == 'OK',
+            'Bootstrap stream listener is not healthy and enabled')
+    expected = bootstrap_definition()['Resources']['BootstrapTrigger']['Properties']['FilterCriteria']
+    def patterns(criteria):
+        try:
+            return sorted(json.dumps(json.loads(f['Pattern']), sort_keys=True)
+                          for f in criteria['Filters'])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError('Bootstrap stream filters are missing or malformed') from None
+    require(patterns(mapping.get('FilterCriteria', {})) == patterns(expected),
+            'Bootstrap stream filters differ from the supported operator path')
+
+
 def verify_pins(control, request, current, hold, launch, config, mapping, image_id, digest, commit,
                 pending_token=None):
     require(not hold, 'Emergency hold remains active')
@@ -76,8 +90,7 @@ def verify_pins(control, request, current, hold, launch, config, mapping, image_
     require(approval_matches(approval_control, request), 'Bootstrap approval reference or CONTROL fingerprint differs')
     if 'release_revision' in control:
         require(control.get('approved_image_id') == {'S': image_id}, 'CONTROL image pin differs')
-    require(mapping.get('State') == 'Enabled' and mapping.get('LastProcessingResult') == 'OK',
-            'Bootstrap stream listener is not healthy and enabled')
+    verify_listener(mapping)
     require(launch['ImageId'] == image_id, 'Launch template AMI differs')
     for field, expected in [('daemon_artifact_sha256', digest), ('template_build_id', commit)]:
         require(control.get(field) == {'S': expected} and config.get(field) == expected,

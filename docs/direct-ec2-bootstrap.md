@@ -38,3 +38,40 @@ to bypass an ambiguous submission. Preserve EmergencyHold until operator recover
 Timing retains `root_submit_epoch_seconds`, now sampled immediately before
 RunInstances. Submission telemetry and lifecycle records use instance_id; historical
 CloudFormation trial evidence retains its original meaning.
+
+## Sandbox validation on 2026-11-30
+
+PR #40 merged as `d26ff29d7fa37b7c54d4aae04560ecdbbf11532b` after 536
+local tests and the GitHub safety-contract job passed. The coordinated deployment
+passed its release gate with the listener restored. Actual IAM role inline
+policies and the default bootstrap-boundary version were read back: both expose
+EC2 root launch permissions and no CloudFormation actions. Persistent control
+plane stacks continue to use CloudFormation.
+
+One bounded root smoke exercised START for cycle 30. The Lambda launched instance
+`i-0abcb9e25a0161040` with the `cg-root-` token, numeric template version 20,
+inherited path `r`, and no CloudFormation ownership tag. Exactly one cycle instance
+was found. Its daemon wrote matching cycle/configuration readiness with
+`daemon_live=true` and `continuation=BOUNDARY`; no successor could be launched at
+depth zero. CLEANUP terminated the root and rearmed cycle 31. Root volume
+`vol-032795c64e416f72d` and interface `eni-0834c5d07738cc364` were verified absent.
+Maximum generation was restored to 1; propagation, bootstrap and cleanup switches
+were false, CURRENT was UNINITIALIZED, and no generation records remained.
+
+The existing AMI `ami-06898b02893473c5f` and launch template
+`lt-09e12d4ca882601db` version `20` remain approved. No software baked into the image
+changed, so no AMI rebuild was needed. The final release gate reported
+SANDBOX_PROPAGATION_READY with `bootstrap_backend=ec2`. This is one functional
+smoke, not a propagation-performance benchmark.
+
+Private receipts retained in the implementation worktree:
+
+- `.artifacts/sandbox-release/20261130T224229Z-167604c2/propagation-ready.json`
+- `.artifacts/direct-bootstrap-smoke-527269ab5cc04f0e9f597b747a6ac176/root-ready.json`
+- `.artifacts/direct-bootstrap-smoke-527269ab5cc04f0e9f597b747a6ac176/complete.json`
+- `.artifacts/direct-bootstrap/iam-runtime.json`
+- `.artifacts/direct-bootstrap/propagation-ready-after-smoke.json`
+
+The listener had all five required filters during the smoke. The completion gate
+now compares their parsed content explicitly rather than relying only on Enabled/OK.
+Raw receipts remain private.
