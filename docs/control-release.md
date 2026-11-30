@@ -122,6 +122,9 @@ promotion of prior verified pins from retained evidence; never copy an old
 numeric version over CloudFormation's actual returned version. The tool does
 not automatically roll back partially updated stacks or recover active incidents.
 
-Local validation is not deployment. Live adoption needs its own passing release
-receipt. Tests cover legacy compatibility, stale approvals, concurrent requests,
-partial stack failure, final gate failure, retry and numeric version reconciliation.
+The existing sandbox was adopted on 2026-11-30 with a passing private receipt in
+`.artifacts/sandbox-release/20261130T211827Z-6c181b64/propagation-ready.json`.
+Propagation remained disabled; no trial was started. Other deployments still
+require their own passing receipt. Tests cover legacy compatibility, stale
+approvals, concurrent requests, partial stack failure, final gate failure, retry
+and numeric version reconciliation.

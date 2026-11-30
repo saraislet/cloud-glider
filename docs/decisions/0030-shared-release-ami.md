@@ -1,6 +1,6 @@
 # 0030 — CONTROL owns the approved sandbox launch configuration
 
-**Status** Accepted; implementation available, live adoption requires a release receipt.
+**Status** Accepted; sandbox adopted on 2026-11-30 with a passing private release receipt.
 
 ## Decision
 

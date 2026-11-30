@@ -308,7 +308,7 @@ class Release:
                 break
             require(time.monotonic() < deadline, 'Change-set preparation timed out')
             time.sleep(2)
-        self.save(role + ('-restore' if restoring else '') + '-change-set', change)
+        self.save(role + ('-restore' if restoring else '') + '-change-set-' + change_id.rsplit('/', 1)[-1], change)
         if change['Status'] == 'FAILED' and ("didn't contain changes" in change.get('StatusReason', '') or
                                             'No updates are to be performed' in change.get('StatusReason', '')):
             client.delete_change_set(ChangeSetName=change_id)
