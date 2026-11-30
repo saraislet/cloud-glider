@@ -30,7 +30,7 @@ class CleanupRetryTests(unittest.TestCase):
     def retry(self, token='cleanup-1-1', request_id='1'):
         with patch.object(controller.time, 'time', return_value=160):
             controller.retry_cleanup({'request_id': request_id, 'retry_token': token},
-                self.ddb, self.cfn, self.s3, self.ec2, self.scheduler, self.env)
+                self.ddb, self.s3, self.ec2, self.scheduler, self.env)
 
     def test_one_time_schedule_auto_deletes_and_is_scoped_to_cleanup_cycle(self):
         self.arm()
@@ -177,7 +177,7 @@ class CleanupRetryTests(unittest.TestCase):
 
     def test_controller_has_no_recurring_event_route(self):
         clients = dict(zip(('dynamodb', 'cloudformation', 's3', 'ec2', 'scheduler'),
-            (self.ddb, self.cfn, self.s3, self.ec2, self.scheduler)))
+            (self.ddb, self.s3, self.ec2, self.scheduler)))
         sdk = ModuleType('boto3')
         sdk.client = Mock(side_effect=lambda name, **kw: clients[name])
         config = ModuleType('botocore.config')

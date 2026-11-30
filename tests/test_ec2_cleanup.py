@@ -24,7 +24,7 @@ class Ec2CleanupTests(unittest.TestCase):
             "Tags": [
                 {"Key": k, "Value": v}
                 for k, v in {
-                    "bootstrap-request-id": "1",
+                    "bootstrap-request-id": "1", "project": "cloud-glider", "environment": "sandbox", "purpose": "generation-compute",
                     "propagation-backend": "ec2",
                     "aws:ec2launchtemplate:id": "lt-" + "a" * 17,
                     "aws:ec2launchtemplate:version": "1",
@@ -82,10 +82,40 @@ class Ec2CleanupTests(unittest.TestCase):
 
     def test_stale_pin_stops_all_deletion(self):
         self.instance["Tags"][-1]["Value"] = "2"
-        with self.assertRaisesRegex(RuntimeError, "mismatched"):
+        with self.assertRaisesRegex(RuntimeError, "ownership"):
             self.step()
         self.ec2.terminate_instances.assert_not_called()
         self.cfn.delete_stack.assert_not_called()
+
+    def test_termination_failure_keeps_cycle_and_exact_inventory(self):
+        self.ec2.terminate_instances.side_effect = RuntimeError('denied')
+        with self.assertRaisesRegex(RuntimeError, 'denied'): self.step()
+        self.assertEqual(self.request['cleanup_status'], {'S': 'NEEDS_ATTENTION'})
+        self.assertEqual(self.request['request_id'], {'S': '1'})
+        self.assertIn(('GEN#000001', 'RESOURCE#' + self.identifier), self.ddb.items)
+
+    def test_foreign_project_or_stack_owned_instance_is_never_terminated(self):
+        for extra in ({'Key': 'project', 'Value': 'other'}, {'Key': 'aws:cloudformation:stack-id', 'Value': 'legacy'}):
+            self.instance['Tags'].append(extra)
+            with self.assertRaisesRegex(RuntimeError, 'ownership'): self.step()
+            self.ec2.terminate_instances.assert_not_called()
+            self.instance['Tags'].pop()
+            self.request['cleanup_status'] = {'S': 'QUIESCING'}
+
+    def test_actual_termination_precedes_alarm_cleanup_and_cycle_reset(self):
+        with patch('boto3.client') as client:
+            client.return_value.get_paginator.return_value.paginate.return_value = [{'MetricAlarms': []}]
+            client.return_value.describe_alarms.return_value = {'MetricAlarms': [], 'CompositeAlarms': []}
+            self.step()
+            client.assert_not_called()
+            self.instance['State']['Name'] = 'terminated'
+            self.ec2.get_paginator.side_effect = lambda operation: fixtures.Mock(paginate=lambda **kw:
+                [{'Reservations': []}] if operation == 'describe_instances' else
+                [{'Volumes': []}] if operation == 'describe_volumes' else [{'Snapshots': []}])
+            self.step()
+            self.assertEqual(self.request['cleanup_status'], {'S': 'COMPLETE'})
+            self.assertEqual(self.request['request_id'], {'S': '2'})
+            self.assertFalse(any(pk.startswith('GEN#') for pk, sk in self.ddb.items))
 
     def test_missing_exact_instance_is_not_termination_proof(self):
         self.ec2.describe_instances.side_effect = None
