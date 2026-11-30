@@ -46,9 +46,11 @@ remain evidence; they are not another editable release source.
 
 CloudFormation and EC2 retain deployed copies. The coordinator also derives
 `ApprovedGenerationTemplateUrl` from CONTROL's exact seed-template bucket, key
-and version and supplies it to the foundation, boundary and bootstrap stacks.
-The release gate verifies all three deployed URL approvals; an AMI-only update
-cannot qualify a changed seed template. The coordinator generates their
+and version and supplies it to the foundation and boundary stacks for retained
+legacy compatibility. Direct EC2 bootstrap uses `AllowedLaunchTemplateId` from
+CONTROL instead of that URL; decision 0031 removes its CloudFormation runtime
+dependencies. The release gate verifies these deployed approvals; an AMI-only
+update cannot qualify changed artifact inputs. The coordinator generates their
 inputs from one CONTROL snapshot, checks the results and writes CloudFormation's
 resulting numeric version back to CONTROL. A DynamoDB edit alone does not update
 the stacks.
@@ -70,13 +72,18 @@ the old listener and installs the compatible controller before atomically
 introducing the new CONTROL fields. The listener UUID is preserved. No AMI
 rebuild, instance replacement or trial is needed.
 
-The bootstrap update uses the live template, replacing only the function's
-inline source with checked-out `bootstrap/handler.py`. Other stacks retain their
-deployed templates. Unrelated parameters and resources are preserved. Only the
+The bootstrap update uses the live template, replacing the function's inline
+source with checked-out `bootstrap/handler.py` and reconciling the reviewed runtime
+policy, launch-template parameter and environment. The boundary update replaces
+only BootstrapBoundary's policy document. Unrelated live resources, policy extras
+and parameters are preserved. Only the
 expected image policies, bootstrap function/listener and existing launch template
 may be modified. Resource additions, deletions and replacements are rejected.
-Existing Release and SecurityAdmin roles remain separate; no IAM permissions are
-created or broadened.
+Existing Release and SecurityAdmin grants remain separate and unchanged. The
+bootstrap runtime receives scoped EC2 root launch, tagging and daemon PassRole
+permissions while its CloudFormation grants are removed. The completion gate also
+checks deployed bootstrap source, runtime policy, environment and boundary, plus
+all five listener filters required for START and cleanup delivery.
 
 ## Subsequent promotion
 

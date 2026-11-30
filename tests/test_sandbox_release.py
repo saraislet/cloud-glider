@@ -30,7 +30,9 @@ class SandboxReleaseTests(unittest.TestCase):
         for field in ('bootstrap_requested', 'propagation_enabled', 'cleanup_requested'):
             self.request[field] = {'BOOL': False}
         self.current = {'status': {'S': 'UNINITIALIZED'}}
-        self.mapping = {'State': 'Enabled', 'LastProcessingResult': 'OK'}
+        from scripts.release_sandbox import bootstrap_definition
+        self.mapping = {'State': 'Enabled', 'LastProcessingResult': 'OK',
+            'FilterCriteria': bootstrap_definition()['Resources']['BootstrapTrigger']['Properties']['FilterCriteria']}
 
     def check(self, hold=None):
         verify_pins(self.control, self.request, self.current, hold or {}, self.launch,
@@ -73,6 +75,17 @@ class SandboxReleaseTests(unittest.TestCase):
         self.assertEqual(self.control['release_status'], {'S': 'UPDATING'})
         self.control['release_status'] = {'S': 'READY'}
         self.check()
+
+    def test_enabled_listener_still_requires_every_operator_filter(self):
+        from scripts.verify_sandbox_release import verify_listener
+        self.check()
+        for filters in ({}, {'Filters': self.mapping['FilterCriteria']['Filters'][:-1]},
+                        {'Filters': [{'Pattern': 'malformed'}]}):
+            with self.assertRaisesRegex(ValueError, 'filters'):
+                verify_listener({**self.mapping, 'FilterCriteria': filters})
+        reordered = copy.deepcopy(self.mapping)
+        reordered['FilterCriteria']['Filters'].reverse()
+        verify_listener(reordered)
 
     def test_incomplete_or_live_release_rejected(self):
         cases = [('mapping', 'State', 'Disabled'), ('mapping', 'LastProcessingResult', 'Error'),
