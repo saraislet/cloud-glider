@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.request_bootstrap import fingerprint
+from scripts.shared_ami_release import STACK_PARAMS, resolve
 from scripts.validate_baked_ami import validate as validate_image
 
 
@@ -76,11 +77,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--profile', required=True)
     p.add_argument('--listener-profile', help='Optional read identity for Lambda listener metadata')
-    p.add_argument('--image-id', required=True)
-    p.add_argument('--daemon-sha256', required=True)
-    p.add_argument('--source-commit', required=True)
-    p.add_argument('--smoke-stack-id', required=True)
-    evidence = p.add_mutually_exclusive_group(required=True)
+    p.add_argument('--image-id')
+    p.add_argument('--daemon-sha256')
+    p.add_argument('--source-commit')
+    p.add_argument('--smoke-stack-id')
+    p.add_argument('--release-id', help='Resolve the image, build and smoke pins from DynamoDB')
+    evidence = p.add_mutually_exclusive_group()
     evidence.add_argument('--smoke-console', type=Path)
     evidence.add_argument('--smoke-signal', action='store_true',
                           help='Validate the retained explicit guest result from SmokeResultData')
@@ -90,12 +92,22 @@ def main():
     identity = s.client('sts').get_caller_identity()
     require(identity['Account'] == '482268323955', 'Wrong sandbox account')
     c, d, e = s.client('cloudformation'), s.client('dynamodb'), s.client('ec2')
+    fields = ('image_id', 'source_commit', 'daemon_sha256', 'smoke_stack_id')
+    if a.release_id:
+        if any(getattr(a, field) for field in fields) or a.smoke_console:
+            p.error('Release ID supplies all image and smoke pins')
+        release = resolve(d, a.release_id)
+        for field in fields:
+            setattr(a, field, release[field])
+        a.smoke_signal = True
+    elif not all(getattr(a, field) for field in fields) or not (a.smoke_console or a.smoke_signal):
+        p.error('Supply --release-id or all explicit release pins and smoke evidence')
     stacks = {}
     for suffix in ('', '-boundaries', '-bootstrap', '-launch-template'):
         stack = c.describe_stacks(StackName='cloud-glider-sandbox' + suffix)['Stacks'][0]
         require(stack['StackStatus'] == 'UPDATE_COMPLETE', 'Deployment stack not complete: ' + suffix)
         params = {x['ParameterKey']: x['ParameterValue'] for x in stack['Parameters']}
-        image_field = 'ApprovedImageId' if suffix == '-launch-template' else 'AllowedImageId'
+        image_field = STACK_PARAMS['cloud-glider-sandbox' + suffix]
         require(params.get(image_field) == a.image_id, 'Stack image pin differs: ' + suffix)
         stacks[suffix] = stack
     def get(pk, sk='GLOBAL'):
@@ -115,6 +127,10 @@ def main():
     mapping = listener.client('lambda').get_event_source_mapping(UUID=outputs['BootstrapTriggerId'])
     verify_pins(control, request, current, hold, launch, config, mapping,
                 a.image_id, a.daemon_sha256, a.source_commit)
+    if a.release_id:
+        for field in ('daemon_artifact_bucket', 'daemon_artifact_key', 'daemon_artifact_version_id'):
+            require(control.get(field) == {'S': release[field]}, 'Release artifact mismatch: ' + field)
+        require(control.get('active_release_id') == {'S': a.release_id}, 'Active release ID differs')
     # Pagination matters: residue on later pages also blocks completion.
     require(not any(page.get('Items') for page in d.get_paginator('scan').paginate(
         TableName='cloud-glider-sandbox-generations', ConsistentRead=True)), 'Generation records remain')
@@ -140,6 +156,8 @@ def main():
                'max_generation': int(control['max_generation']['N']), 'metadata': metadata,
                'smoke': result, 'smoke_evidence_source': 'CloudFormation WaitCondition.Data' if a.smoke_signal else 'EC2 console',
                'propagation_started': False}
+    if a.release_id:
+        receipt['release_id'] = a.release_id
     a.receipt.parent.mkdir(parents=True, exist_ok=True)
     a.receipt.write_text(json.dumps(receipt, indent=2) + '\n')
     a.receipt.chmod(0o600)

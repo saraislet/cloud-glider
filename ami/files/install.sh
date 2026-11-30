@@ -49,6 +49,7 @@ install -m 0644 cloud-glider.service /etc/systemd/system/cloud-glider.service
 install -m 0755 verify_image.py /usr/local/lib/cloud-glider/verify_image.py
 install -m 0644 /opt/cloud-glider/cloud_glider/timing_export.py /usr/local/lib/cloud-glider/timing_export.py
 install -m 0755 export_failed_boot.py /usr/local/lib/cloud-glider/export_failed_boot.py
+install -m 0644 boot_profile.py /usr/local/lib/cloud-glider/boot_profile.py
 install -m 0755 smoke_test.py /usr/local/lib/cloud-glider/smoke_test.py
 systemctl daemon-reload
 systemctl disable cloud-glider.service
@@ -56,7 +57,7 @@ python3 - <<'PY'
 import hashlib,json,os,subprocess,tarfile
 from pathlib import Path
 paths=['opt/cloud-glider/daemon.tar.gz','etc/systemd/system/cloud-glider.service',
-       'usr/local/lib/cloud-glider/verify_image.py','usr/local/lib/cloud-glider/smoke_test.py',
+       'usr/local/lib/cloud-glider/boot_profile.py','usr/local/lib/cloud-glider/verify_image.py','usr/local/lib/cloud-glider/smoke_test.py',
        'usr/local/lib/cloud-glider/export_failed_boot.py','usr/local/lib/cloud-glider/timing_export.py']
 with tarfile.open('/opt/cloud-glider/daemon.tar.gz') as archive:
     paths += ['opt/cloud-glider/'+member.name for member in archive.getmembers()]

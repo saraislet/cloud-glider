@@ -162,11 +162,12 @@ Resources:
                 Value: generation-compute
         UserData:
           Fn::Base64: !Sub |
+            #cloud-boothook
             #!/bin/bash
             set -euo pipefail
             test "$(uname -m)" = "aarch64"
             install -d -m 0750 /etc/cloud-glider /opt/cloud-glider
-            cat >/etc/cloud-glider/bootstrap.json <<'JSON'
+            cat >/etc/cloud-glider/bootstrap.json.pending <<'JSON'
             {
               "propagation_backend": "ec2",
               "daemon_delivery_mode": "baked",
@@ -191,7 +192,8 @@ Resources:
               "emergency_hold_function_name": "${EmergencyHoldFunctionName}"
             }
             JSON
-            chmod 0640 /etc/cloud-glider/bootstrap.json
+            chmod 0640 /etc/cloud-glider/bootstrap.json.pending
+            mv /etc/cloud-glider/bootstrap.json.pending /etc/cloud-glider/bootstrap.json
             test -f /etc/cloud-glider/image.json
             test -x /opt/cloud-glider/venv/bin/python
             if ! /usr/bin/python3 /usr/local/lib/cloud-glider/verify_image.py --config /etc/cloud-glider/bootstrap.json --context user_data; then
@@ -199,7 +201,7 @@ Resources:
               exit 1
             fi
             install -d -m 0750 /var/lib/cloud-glider
-            systemctl enable --now cloud-glider.service
+            systemctl start --no-block cloud-glider.service
 
 Outputs:
   LaunchTemplateId:

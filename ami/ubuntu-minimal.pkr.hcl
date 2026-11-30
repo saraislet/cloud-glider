@@ -9,6 +9,11 @@ packer {
   }
 }
 
+variable "build_label" {
+  type = string
+  default = "cloud-glider-image-builder"
+}
+
 variable "source_ami" { type = string }
 variable "subnet_id" { type = string }
 variable "security_group_id" { type = string }
@@ -111,9 +116,9 @@ source "amazon-ebssurrogate" "ubuntu" {
   run_tags = {
     project = "cloud-glider"
     purpose = "image-build"
-    Name    = "cloud-glider-image-builder"
+    Name    = var.build_label
   }
-  run_volume_tags = { project = "cloud-glider", purpose = "image-build" }
+  run_volume_tags = { project = "cloud-glider", purpose = "image-build", Name = var.build_label }
   snapshot_tags   = { project = "cloud-glider", purpose = "daemon-image" }
   tags = {
     project       = "cloud-glider"
