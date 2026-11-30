@@ -39,6 +39,13 @@ available, smoke-tested candidate is still an incomplete build task.
 
 ## Mandatory sandbox release completion
 
+For CONTROL-driven deployments, use the checked-in configuration and
+[`scripts/release_sandbox.sh` workflow](control-release.md). It generates the
+four stack image parameters from CONTROL, keeps the approval fingerprint and
+numeric launch pin on that record, and references its revision from BOOTSTRAP.
+Existing sandboxes need the documented one-time idle adoption before normal
+no-argument releases. The checklist below remains mandatory.
+
 The operator requires every future AMI build to leave the sandbox immediately
 operable for propagation. No separate request to deploy the candidate is needed
 within that build task. Leave propagation disabled and do not start a trial as

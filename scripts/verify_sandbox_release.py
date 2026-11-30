@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.request_bootstrap import fingerprint
+from scripts.request_bootstrap import fingerprint, approval_matches
 from scripts.shared_ami_release import STACK_PARAMS, resolve
 from scripts.validate_baked_ami import validate as validate_image
 
@@ -19,7 +19,8 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify_pins(control, request, current, hold, launch, config, mapping, image_id, digest, commit):
+def verify_pins(control, request, current, hold, launch, config, mapping, image_id, digest, commit,
+                pending_token=None):
     require(not hold, 'Emergency hold remains active')
     require(current.get('status') == {'S': 'UNINITIALIZED'}, 'CURRENT is not idle')
     require(control.get('active_command') == {'S': 'NONE'}, 'Operator command is active')
@@ -29,7 +30,14 @@ def verify_pins(control, request, current, hold, launch, config, mapping, image_
             request.get('cleanup_status') == {'S': 'COMPLETE'}, 'Lifecycle is not cleaned and ready')
     require(all(request.get(k) == {'BOOL': False} for k in
                 ('bootstrap_requested', 'propagation_enabled', 'cleanup_requested')), 'Lifecycle is active')
-    require(request.get('control_sha256') == {'S': fingerprint(control)}, 'Bootstrap fingerprint differs')
+    approval_control = control
+    if pending_token:
+        require(control.get('release_status') == {'S': 'UPDATING'} and
+                control.get('release_token') == {'S': pending_token}, 'Pending release ownership differs')
+        approval_control = {**control, 'release_status': {'S': 'READY'}}
+    require(approval_matches(approval_control, request), 'Bootstrap approval reference or CONTROL fingerprint differs')
+    if 'release_revision' in control:
+        require(control.get('approved_image_id') == {'S': image_id}, 'CONTROL image pin differs')
     require(mapping.get('State') == 'Enabled' and mapping.get('LastProcessingResult') == 'OK',
             'Bootstrap stream listener is not healthy and enabled')
     require(launch['ImageId'] == image_id, 'Launch template AMI differs')
@@ -82,18 +90,31 @@ def main():
     p.add_argument('--source-commit')
     p.add_argument('--smoke-stack-id')
     p.add_argument('--release-id', help='Resolve the image, build and smoke pins from DynamoDB')
+    p.add_argument('--from-control', action='store_true', help='Read all release pins from CONTROL/GLOBAL')
+    p.add_argument('--pending-token', help='Coordinator: verify the owned UPDATING release before unblocking START')
     evidence = p.add_mutually_exclusive_group()
     evidence.add_argument('--smoke-console', type=Path)
     evidence.add_argument('--smoke-signal', action='store_true',
                           help='Validate the retained explicit guest result from SmokeResultData')
     p.add_argument('--receipt', type=Path, required=True)
     a = p.parse_args()
+    if a.pending_token and not a.from_control:
+        p.error('--pending-token requires --from-control')
     s = boto3.Session(profile_name=a.profile, region_name='us-west-2')
     identity = s.client('sts').get_caller_identity()
     require(identity['Account'] == '482268323955', 'Wrong sandbox account')
     c, d, e = s.client('cloudformation'), s.client('dynamodb'), s.client('ec2')
     fields = ('image_id', 'source_commit', 'daemon_sha256', 'smoke_stack_id')
-    if a.release_id:
+    selected_control = None
+    if a.from_control:
+        if a.release_id or any(getattr(a, field) for field in fields) or a.smoke_console:
+            p.error('--from-control supplies all release pins')
+        selected_control = d.get_item(TableName='cloud-glider-sandbox-state',
+            Key={'PK': {'S': 'CONTROL'}, 'SK': {'S': 'GLOBAL'}}, ConsistentRead=True)['Item']
+        for arg, field in zip(fields, ('approved_image_id', 'template_build_id', 'daemon_artifact_sha256', 'smoke_stack_id')):
+            setattr(a, arg, selected_control[field]['S'])
+        a.smoke_signal = True
+    elif a.release_id:
         if any(getattr(a, field) for field in fields) or a.smoke_console:
             p.error('Release ID supplies all image and smoke pins')
         release = resolve(d, a.release_id)
@@ -114,6 +135,7 @@ def main():
         return d.get_item(TableName='cloud-glider-sandbox-state',
                           Key={'PK': {'S': pk}, 'SK': {'S': sk}}, ConsistentRead=True).get('Item', {})
     control, request = get('CONTROL'), get('BOOTSTRAP', 'REQUEST')
+    require(selected_control is None or selected_control == control, 'CONTROL changed during collection')
     current, hold = get('CURRENT'), get('HOLD', 'ACTIVE')
     out = {x['OutputKey']: x['OutputValue'] for x in stacks['-launch-template']['Outputs']}
     require(control['launch_template_id']['S'] == out['LaunchTemplateId'] and
@@ -126,7 +148,7 @@ def main():
     outputs = {x['OutputKey']: x['OutputValue'] for x in stacks['-bootstrap']['Outputs']}
     mapping = listener.client('lambda').get_event_source_mapping(UUID=outputs['BootstrapTriggerId'])
     verify_pins(control, request, current, hold, launch, config, mapping,
-                a.image_id, a.daemon_sha256, a.source_commit)
+                a.image_id, a.daemon_sha256, a.source_commit, a.pending_token)
     if a.release_id:
         for field in ('daemon_artifact_bucket', 'daemon_artifact_key', 'daemon_artifact_version_id'):
             require(control.get(field) == {'S': release[field]}, 'Release artifact mismatch: ' + field)
@@ -158,6 +180,8 @@ def main():
                'propagation_started': False}
     if a.release_id:
         receipt['release_id'] = a.release_id
+    if a.pending_token:
+        receipt['status'] = 'SANDBOX_RELEASE_VERIFIED_PENDING_PROMOTION'
     a.receipt.parent.mkdir(parents=True, exist_ok=True)
     a.receipt.write_text(json.dumps(receipt, indent=2) + '\n')
     a.receipt.chmod(0o600)
