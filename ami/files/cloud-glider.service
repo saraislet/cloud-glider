@@ -12,7 +12,6 @@ ExecStopPost=-/usr/bin/timeout 3 /usr/bin/python3 /usr/local/lib/cloud-glider/ex
 Restart=on-failure
 RestartSec=15
 Environment=PYTHONUNBUFFERED=1
-Environment=CLOUD_GLIDER_OVERLAP_VALIDATION_READS=1
 Environment=CLOUD_GLIDER_TIMING_EXPORT=1
 User=root
 NoNewPrivileges=true

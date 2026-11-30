@@ -5,10 +5,17 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
-from test_family_sdk import FamilySdkTests
+import test_family_sdk as family_fixtures
 from cloud_glider.errors import TransientFailure
 
-class FamilyOverlapTests(FamilySdkTests):
+@unittest.skipIf(family_fixtures.boto3 is None, "SDK dependencies required")
+class FamilyOverlapTests(unittest.TestCase):
+    def setUp(self):
+        fixture = family_fixtures.FamilySdkTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.cfg, self.gateway = fixture.cfg, fixture.gateway
+
     def test_independent_reads_join_before_identity(self):
         for failure in (None, "template", "instance", "both", "missing"):
             with self.subTest(failure=failure):

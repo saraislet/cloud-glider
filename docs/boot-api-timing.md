@@ -173,3 +173,25 @@ Hops share ancestors within a run. This is a descriptive comparison across
 the supplied trials. The increase in pooled median must be strictly below 1%
 of baseline median and the increase in nearest-rank p95 strictly below one
 second. Local exporter measurements do not establish production hop overhead.
+
+## Optional startup and validation-read experiments
+
+The launch-template, inherited seed/successor, and legacy generation user-data
+paths capture `user_data_entry` using shell builtins before configuration or
+Python startup. The verifier replays the original epoch and uptime into its
+bounded timing spool. Missing or invalid timestamps produce no marker; the
+marker has no duration and must not be counted as a completed phase. A failure
+before verification can lose it. Existing images do not gain this marker.
+
+`scripts/profile_timing_records.py records.json --expected-instances instances.json`
+produces a read-only, explicitly unvalidated partial profile from retained JSON
+and independently expected instance IDs. It reports duration sample counts,
+instance coverage, absent identities and completion-receipt counters. It rejects
+foreign identities and conflicting duplicate record IDs. Missing durations remain
+missing. This profiler does not replace strict receipt validation.
+
+The optional startup import split and bounded two-read overlap are documented in
+[the experiment runbook](read-overlap-experiment.md). Serial validation remains
+the default in both the executable and baked unit; activation requires explicit
+selection in a reviewed immutable startup configuration. No trial is part of
+this source reconciliation.

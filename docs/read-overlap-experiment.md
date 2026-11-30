@@ -7,10 +7,10 @@ remain available only when selected. Package exports load legacy classes lazily.
 The deterministic archive includes both shared modules.
 
 `--overlap-validation-reads` is opt-in and rejected before SDK construction for
-CloudFormation and timing-smoke modes. This candidate's immutable baked service
-explicitly selects it through `CLOUD_GLIDER_OVERLAP_VALIDATION_READS=1`,
-which only affects EC2 lifecycle mode and preserves CloudFormation/timing-smoke
-compatibility. It overlaps only launch-template verification (including
+CloudFormation and timing-smoke modes. Serial validation remains the default,
+including in the checked-in baked service. An explicitly reviewed experiment may
+select `CLOUD_GLIDER_OVERLAP_VALIDATION_READS=1` through an immutable startup
+configuration; it only affects EC2 lifecycle mode. It overlaps only launch-template verification (including
 fresh approved-image checks) with an exact self-instance read. Both workers join
 before identity validation; template errors take precedence, and scope exit
 drains outstanding reads. SDK timeouts remain unchanged. No controls, ownership,
@@ -47,7 +47,11 @@ supported START uses inherited single mode with max_generation=1 (generations
 0 and 1 only); STOP and cleanup require fresh readback. One run establishes
 functionality and observed timing, not causal performance improvement.
 
-## Sandbox receipt, October 9, 2026
+## Historical sandbox receipt, October 9, 2026
+
+This describes the separately authorized historical candidate, whose service
+selected overlap. It is not the current deployment or an activation of this PR.
+The reconciled source keeps overlap off by default.
 
 The immutable build from source `535798a8b169e66b4857c740b49f065f138c3d72`
 is private AMI `ami-0725f2a730143bced`, deployed through numeric launch-template

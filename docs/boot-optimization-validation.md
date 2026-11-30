@@ -1,8 +1,13 @@
 # Boot optimization validation
 
-These patches are local candidates, not a deployed release. Shared sandbox
-build/release/trial operations must wait until the Python-startup chat completes
-and require separate operator authorization. Follow the entire sandbox-release
+Historical evidence from October 2026. Image IDs, launch versions, lifecycle
+state and test counts below describe those recorded operations, not the current
+deployment. This PR reconciles source and documentation; it performs no new
+AMI build, deployment or live trial. Current approvals are owned by CONTROL
+through [the release workflow](control-release.md).
+
+These candidates were built and deployed after the separately authorized
+Python-startup trial completed and its cleanup was independently verified. Follow the entire sandbox-release
 procedure in [ami-build.md](ami-build.md), including private verification receipts.
 
 ## Separate comparisons
@@ -74,10 +79,42 @@ Repository safety checks, affected-template cfn-lint, Packer syntax-only validat
 installer shell syntax and diff whitespace checks passed. This is workstation
 verification. Native systemd ordering, target cloud-init version behavior, ARM64
 cold boot, release deployment and propagation failure paths remain untested here.
-No AWS mutation, AMI build, deployment, trial, push or merge was performed.
+That initial local receipt preceded AWS operations; subsequent authorized build,
+release, live trial and cleanup evidence is recorded below. No push or merge was performed.
 
 The initial seed-only candidate was found incomplete for inherited successors:
 `FamilySdkGateway.child_request` supplies its own user data. The corrected release
 must bake the reviewed `inherited.user_data` boothook change as well as the unit,
 and boot-order validation must exercise the actual launch-template, inherited seed, and successor scripts. No Python
 startup/read-overlap changes from the other candidate are included.
+
+
+## Authorized build and trial receipt
+
+Fresh baked source `6e0c223b523a29d604fd89acb384f5094ec71860` and seed-template
+commit `0c71076e694c74cf6e6cc37d969410e4a5067049` produced AMI
+`ami-03f92b7982c2432d2`. All 481 workstation tests passed in 12.736 seconds,
+repository safety checks and affected CloudFormation lint passed. Native
+pristine smoke plus both actual inherited boot hooks passed on isolated t4g.micro
+instances. Their stacks, instances and volumes were independently verified gone.
+The coordinated release preserves live infrastructure and repins image/template
+approvals, versioned archive and seed-template tuples, and numeric LT 18.
+
+Request 26 used supported START, cap 1, binary false, and exactly two instances.
+The real successor accepted ownership and the predecessor terminated. Supported
+STOP closed both timing producers; 329 records passed complete sequence/hash,
+zero-drop/upload-error and independently expected-identity verification. Supported
+CLEANUP passed actual resource readback and reconciled state, advancing to idle
+request 27. Final `verify_sandbox_release.py` receipt passed at
+2026-10-10T02:25:37.935812Z with the normal listener enabled and propagation false.
+Private receipts remain ignored and owner-only. See
+[the timing comparison](boot-candidate-comparison.md) for measurements and gaps.
+
+No additional service was disabled. Networking/IMDS faults, live ambiguous health,
+failed handoff and repeated guest reboot were not injected in this run. The
+superseded seed-only candidate `ami-07ad9dbf4bc207c3f` and backing snapshot were
+retired after Anna Sarai explicitly authorized deletion; registration and snapshot
+absence were verified. Other operators' retained images are outside this task's
+deletion scope and are included in the private retention inventory.
+
+A separately authorized generations 0–9 single-successor trial subsequently passed after correcting the bootstrap envelope to carry the approved three-live capacity value. See [the ten-generation receipt](ten-generation-early-boot-run.md) for the failed attempt, tested controller correction, complete timing data and final cleanup.

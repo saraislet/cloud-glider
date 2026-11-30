@@ -94,6 +94,11 @@ def user_data(config) -> str:
     text = """#cloud-boothook
 #!/bin/bash
 set -euo pipefail
+# Shell builtins capture entry before config, verification or Python startup.
+CLOUD_GLIDER_USER_DATA_UPTIME=
+{ read -r CLOUD_GLIDER_USER_DATA_UPTIME _ </proc/uptime; } 2>/dev/null || true
+export CLOUD_GLIDER_USER_DATA_UPTIME
+if [ "$BASH_VERSINFO" -ge 5 ]; then export CLOUD_GLIDER_USER_DATA_EPOCH=$EPOCHREALTIME; fi
 test "$(uname -m)" = aarch64
 install -d -m 0750 /etc/cloud-glider /var/lib/cloud-glider
 cat >/etc/cloud-glider/bootstrap.json.pending <<'JSON'
