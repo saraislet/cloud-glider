@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.request_bootstrap import fingerprint, approval_matches
 from scripts.shared_ami_release import STACK_PARAMS, resolve
 from scripts.validate_baked_ami import validate as validate_image
-from scripts.release_sandbox import generation_template_url, bootstrap_definition, ROOT
+from scripts.release_sandbox import generation_template_url, bootstrap_definition, source_definition, ROOT
 
 
 def require(condition, message):
@@ -55,6 +55,15 @@ def verify_bootstrap_contract(template, boundaries):
     require(boundary == source['Resources']['BootstrapBoundary']['Properties']['PolicyDocument'],
             'Bootstrap boundary differs')
     return hashlib.sha256(code.encode()).hexdigest()
+
+
+def verify_launch_startup(template, launch):
+    expected = source_definition('cfn/launch-template.yaml')['Resources']['GenerationLaunchTemplate']['Properties']['LaunchTemplateData']['UserData']
+    require(template['Resources']['GenerationLaunchTemplate']['Properties']['LaunchTemplateData']['UserData'] == expected,
+            'Deployed launch startup script differs')
+    raw = base64.b64decode(launch['UserData'], validate=True).decode()
+    require('CLOUD_GLIDER_USER_DATA_UPTIME=' in raw and 'CLOUD_GLIDER_USER_DATA_EPOCH=$EPOCHREALTIME' in raw,
+            'Root startup entry marker missing from numeric launch pin')
 
 
 def verify_listener(mapping):
@@ -199,6 +208,8 @@ def main():
             control['launch_template_version']['S'] == out['LaunchTemplateVersion'], 'Numeric template pin differs')
     launch = e.describe_launch_template_versions(LaunchTemplateId=out['LaunchTemplateId'],
               Versions=[out['LaunchTemplateVersion']])['LaunchTemplateVersions'][0]['LaunchTemplateData']
+    startup_template = c.get_template(StackName='cloud-glider-sandbox-launch-template', TemplateStage='Original')['TemplateBody']
+    verify_launch_startup(json.loads(startup_template) if isinstance(startup_template, str) else startup_template, launch)
     config = json.loads(base64.b64decode(launch['UserData']).decode().split("<<'JSON'\n", 1)[1].split('\nJSON', 1)[0])
     listener = boto3.Session(profile_name=a.listener_profile or a.profile, region_name='us-west-2')
     require(listener.client('sts').get_caller_identity()['Account'] == identity['Account'], 'Wrong listener account')

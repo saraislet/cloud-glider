@@ -37,6 +37,7 @@ def configure_export(config, instance_id, region):
     import boto3
     from botocore.config import Config
     from .timing_export import Exporter
+    from .boot_profile import collect as collect_boot_profile
     manifest = json.loads(Path("/etc/cloud-glider/image.json").read_text())
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     identity = dict(environment=config.environment, request_id=config.request_id,
@@ -47,7 +48,7 @@ def configure_export(config, instance_id, region):
         return boto3.Session(region_name=region).client("logs", config=Config(
             connect_timeout=.5, read_timeout=.5, retries={"total_max_attempts":1}))
     stream = "timing/" + str(config.request_id) + "/" + config.generation + "/" + instance_id + "/" + boot_id
-    _exporter = Exporter(client_factory, config.daemon_operations_log_group, stream, identity)
+    _exporter = Exporter(client_factory, config.daemon_operations_log_group, stream, identity, boot_profile=collect_boot_profile)
     _exporter.dropped += _early_dropped
     try:
         spool = Path("/var/lib/cloud-glider/boot-timing") / (boot_id + ".jsonl")

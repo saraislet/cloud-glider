@@ -195,3 +195,33 @@ The optional startup import split and bounded two-read overlap are documented in
 the default in both the executable and baked unit; activation requires explicit
 selection in a reviewed immutable startup configuration. No trial is part of
 this source reconciliation.
+
+## Early boot profiles
+
+The diagnostic exporter records two `boot_profile` snapshots, when its worker
+starts and five seconds after the first collection finishes. This is read-only
+work on the existing export thread: readiness, launch, handoff and retirement do
+not await it. The worker does not wait for a future snapshot during shutdown.
+Four subprocesses each have a 0.7-second deadline and bounded output; status JSON
+is limited to 64 KiB. Collection elapsed time is itself recorded. Collection can
+consume CPU and delay diagnostic uploads; it is not free instrumentation.
+
+Snapshots retain systemd manager boot timestamps, start/exit/activation timestamps
+and states for an explicit set of boot units, selected kernel journal milestones,
+cloud-init stage start/finish times and error counts, and available
+`systemd-analyze time` component durations. Raw journals, kernel command lines,
+service environments, cloud-init user data and error text are never exported.
+Unavailable sources and stages still in progress remain explicit. Inactive or
+missing units do not acquire invented zero durations.
+
+`value_seconds` for manager, unit and kernel milestones is seconds since the
+kernel's monotonic boot origin. Cloud-init stage timestamps use Unix epoch
+seconds. Snapshot `timestamp` and `boot_elapsed_seconds` permit an approximate
+conversion; EC2 launch/guest UTC differences still have an unknown clock error.
+Systemd unit intervals can overlap and represent elapsed service execution or
+activation, not CPU time. Never sum all unit durations into boot time.
+
+The coordinated release now reconciles only the launch template's UserData from
+the reviewed source, preserving its other live properties. Its completion gate
+checks that source and both root entry-marker variables against the numeric pin.
+This closes the earlier source/deployment gap that omitted the root shell marker.
