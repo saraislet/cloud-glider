@@ -52,6 +52,17 @@ class EarlyBootTests(unittest.TestCase):
             self.assertEqual(call.kwargs['env']['LC_ALL'], 'C')
         self.assertEqual(len(run.call_args_list), 4)
 
+    def test_cloud_init_status_uses_documented_data_path(self):
+        opened = []
+        def open_status(path, *args, **kwargs):
+            opened.append(str(path))
+            import io
+            return io.StringIO('{"v1":{"init":{"start":100,"finished":101,"errors":[]}}}')
+        with patch.object(profile.Path, 'open', open_status), patch.object(profile.Path, 'read_text', return_value='20.0 5.0'), patch.object(profile.subprocess, 'run', side_effect=FileNotFoundError()):
+            result = profile.collect(0)
+        self.assertEqual(opened, ['/var/lib/cloud/data/status.json'])
+        self.assertTrue(any(r.get('unit') == 'init' and r.get('duration_seconds') == 1 for r in result))
+
     def test_missing_tools_and_status_are_explicit_and_tolerated(self):
         with patch.object(profile.subprocess, 'run', side_effect=FileNotFoundError()), \
                 patch.object(profile.Path, 'read_text', return_value='20.0 5.0'), patch.object(profile.Path, 'open', side_effect=FileNotFoundError()):

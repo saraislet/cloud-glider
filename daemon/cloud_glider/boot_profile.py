@@ -125,7 +125,7 @@ def collect(snapshot):
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         result.append(unavailable('kernel_milestones', snapshot))
     try:
-        path = Path('/run/cloud-init/status.json')
+        path = Path('/var/lib/cloud/data/status.json')
         with path.open() as stream:
             text = stream.read(65537)
         if len(text) > 65536:
