@@ -7,8 +7,8 @@ import threading
 import time
 import uuid
 
-EVENTS = {'boot_timing', 'api_timing', 'phase_timing', 'family_milestone'}
-FIELDS = {'node_path', 'subject_instance_id', 'event', 'phase', 'service', 'operation', 'duration_seconds', 'outcome',
+EVENTS = {'boot_timing', 'api_timing', 'phase_timing', 'family_milestone', 'boot_profile'}
+FIELDS = {'snapshot', 'unit', 'property', 'value_seconds', 'clock', 'active_state', 'sub_state', 'start_epoch_seconds', 'finish_epoch_seconds', 'error_count', 'node_path', 'subject_instance_id', 'event', 'phase', 'service', 'operation', 'duration_seconds', 'outcome',
           'boot_context', 'startup_invocation', 'error_code', 'dry_run', 'timestamp', 'started_at', 'boot_elapsed_seconds', 'ec2_state', 'retiring', 'inspected_instance_id', 'mismatch_fields'}
 
 
@@ -30,7 +30,10 @@ def sanitize(raw):
 
 class Exporter:
     def __init__(self, client, group, stream, identity, *, capacity=2048,
-                 max_bytes=2*1024*1024, batch_count=32, interval=.2):
+                 max_bytes=2*1024*1024, batch_count=32, interval=.2, boot_profile=None):
+        self.boot_profile = boot_profile
+        self.profile_snapshot = 0
+        self.profile_due = 0
         self.client, self.group, self.stream = client, group, stream
         self.identity = dict(identity)
         self.producer = uuid.uuid4().hex
@@ -122,6 +125,18 @@ class Exporter:
                     self.errors += 1
                     return
             while True:
+                # Diagnostic work stays on this worker, never the lifecycle path.
+                # Do not hold shutdown open to wait for a future snapshot.
+                if (self.boot_profile is not None and self.profile_snapshot < 2
+                        and not self.sealed.is_set() and time.monotonic() >= self.profile_due):
+                    try:
+                        for record in self.boot_profile(self.profile_snapshot):
+                            self._enqueue(record, initialization=True)
+                    except Exception:
+                        self._enqueue(dict(event='boot_profile', phase='boot_profile_collection',
+                            snapshot=self.profile_snapshot, outcome='UNAVAILABLE'), initialization=True)
+                    self.profile_snapshot += 1
+                    self.profile_due = time.monotonic() + 5
                 while True:
                     try:
                         milestone = self.milestones.get_nowait()

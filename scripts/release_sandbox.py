@@ -159,7 +159,7 @@ def generation_template_url(control):
             quote(native(control, 'template_s3_version_id'), safe=''))
 
 
-def bootstrap_definition():
+def source_definition(path):
     """Load CFN YAML without discarding intrinsic functions."""
     import yaml
     class Loader(yaml.SafeLoader):
@@ -172,7 +172,18 @@ def bootstrap_definition():
             value = value.split('.', 1)
         return {name: value}
     Loader.add_multi_constructor('!', intrinsic)
-    return yaml.load((ROOT / 'cfn/bootstrap.yaml').read_text(), Loader=Loader)
+    return yaml.load((ROOT / path).read_text(), Loader=Loader)
+
+
+def bootstrap_definition():
+    return source_definition('cfn/bootstrap.yaml')
+
+
+def reconcile_launch_startup(template):
+    template = copy.deepcopy(template)
+    startup = source_definition('cfn/launch-template.yaml')['Resources']['GenerationLaunchTemplate']['Properties']['LaunchTemplateData']['UserData']
+    template['Resources']['GenerationLaunchTemplate']['Properties']['LaunchTemplateData']['UserData'] = startup
+    return template
 
 
 def reconcile_bootstrap_definition(template):
@@ -337,12 +348,13 @@ class Release:
                    'Parameters': stack_parameters(before, role, control, self.config, listener)}
         if role in ('foundation', 'bootstrap'):
             request['RoleARN'] = before['RoleARN']
-        if role in ('bootstrap', 'boundaries') and not restoring:
+        if role in ('bootstrap', 'boundaries', 'launch_template') and not restoring:
             template = client.get_template(StackName=cfg['name'], TemplateStage='Original')['TemplateBody']
             if isinstance(template, str):
                 # Deployed sandbox originals are JSON. Fail rather than lossy-load CFN YAML tags.
                 template = json.loads(template)
-            template = reconcile_bootstrap_definition(template) if role == 'bootstrap' else reconcile_bootstrap_boundary(template)
+            template = {'bootstrap': reconcile_bootstrap_definition, 'boundaries': reconcile_bootstrap_boundary,
+                        'launch_template': reconcile_launch_startup}[role](template)
             data = json.dumps(template).encode()
             key = 'bootstrap/control-release-' + hashlib.sha256(data).hexdigest() + '.json'
             bucket = self.config['artifacts']['bucket']

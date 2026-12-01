@@ -17,7 +17,7 @@ from boot_profile import collect
 
 def verify_runtime():
     for command in ('python3', 'bash', 'uname', 'install', 'cat', 'chmod',
-                    'sha256sum', 'tar', 'gzip', 'systemctl'):
+                    'sha256sum', 'tar', 'gzip', 'systemctl', 'journalctl', 'systemd-analyze'):
         assert shutil.which(command), f'missing command: {command}'
     assert not shutil.which('aws'), 'AWS CLI unexpectedly present in baked image'
     assert Path(sys.prefix) == Path('/opt/cloud-glider/venv'), 'use the daemon venv'
@@ -75,6 +75,13 @@ def main():
     verify_runtime()
     verify_lifecycle_contract()
     ec2_result = verify_ec2_contract()
+    from cloud_glider.boot_profile import collect as profile_boot
+    profile = profile_boot(0)
+    assert any(r.get('phase') == 'kernel_milestone' and r.get('outcome') == 'OBSERVED' for r in profile), 'kernel profile unavailable'
+    assert any(r.get('phase') == 'systemd_unit' and r.get('unit') == 'cloud-init.service' for r in profile), 'cloud-init unit profile unavailable'
+    assert any(r.get('phase') == 'cloud_init_stage' and r.get('unit') == 'init' for r in profile), 'cloud-init status profile unavailable'
+    boot_contract = {kind: sum(r.get('phase') == kind and r.get('outcome') == 'OBSERVED' for r in profile)
+                     for kind in ('kernel_milestone', 'systemd_manager', 'systemd_unit', 'cloud_init_stage')}
     # Evaluate the pinned SDK requirements in this interpreter without contacting AWS.
     from pip._vendor.packaging.requirements import Requirement
     for line in Path('/opt/cloud-glider/requirements.txt').read_text().splitlines():
@@ -89,7 +96,7 @@ def main():
     free = disk.f_bavail * disk.f_frsize
     assert free >= 384 * 1024**2, 'less than 384 MiB free after boot'
     print(json.dumps({'result': 'CLOUD_GLIDER_AMI_SMOKE_PASS', 'free_bytes': free,
-                      'daemon_sha256': manifest['daemon_sha256'], 'python': platform.python_version(), 'ec2_contract': ec2_result, 'boot_units': collect()}))
+                      'daemon_sha256': manifest['daemon_sha256'], 'python': platform.python_version(), 'ec2_contract': ec2_result, 'boot_profile_contract': boot_contract, 'boot_units': collect()}))
 
 
 if __name__ == '__main__':
