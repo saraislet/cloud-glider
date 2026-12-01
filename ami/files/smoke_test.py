@@ -77,9 +77,12 @@ def main():
     ec2_result = verify_ec2_contract()
     from cloud_glider.boot_profile import collect as profile_boot
     profile = profile_boot(0)
-    assert any(r.get('phase') == 'kernel_milestone' and r.get('outcome') == 'OBSERVED' for r in profile), 'kernel profile unavailable'
+    kernel = {r['unit']: r['value_seconds'] for r in profile if r.get('phase') == 'kernel_milestone' and r.get('outcome') == 'OBSERVED'}
+    assert set(kernel) == {'kernel_start', 'init_process_started', 'root_filesystem_mounted'}, 'kernel source timestamps unavailable'
+    assert kernel['kernel_start'] <= kernel['init_process_started'], 'kernel source timestamp order invalid'
     assert any(r.get('phase') == 'systemd_unit' and r.get('unit') == 'cloud-init.service' for r in profile), 'cloud-init unit profile unavailable'
     assert any(r.get('phase') == 'cloud_init_stage' and r.get('unit') == 'init' for r in profile), 'cloud-init status profile unavailable'
+    assert all(r.get('clock') == 'cloud_init_reported' and 'start_seconds' in r and 'start_epoch_seconds' not in r for r in profile if r.get('phase') == 'cloud_init_stage'), 'cloud-init clock mislabeled'
     boot_contract = {kind: sum(r.get('phase') == kind and r.get('outcome') == 'OBSERVED' for r in profile)
                      for kind in ('kernel_milestone', 'systemd_manager', 'systemd_unit', 'cloud_init_stage')}
     # Evaluate the pinned SDK requirements in this interpreter without contacting AWS.
