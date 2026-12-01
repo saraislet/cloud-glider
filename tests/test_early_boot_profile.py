@@ -19,7 +19,7 @@ import copy
 class EarlyBootTests(unittest.TestCase):
     def fixture(self, args, **kwargs):
         if args[0] == 'journalctl':
-            text = '\n'.join(json.dumps({'__MONOTONIC_TIMESTAMP': str(t), 'MESSAGE': m}) for t,m in [
+            text = '\n'.join(json.dumps({'_SOURCE_MONOTONIC_TIMESTAMP': str(t), '__MONOTONIC_TIMESTAMP': '9000000', 'MESSAGE': m}) for t,m in [
                 (0, 'Linux version secret-host'), (2000000, 'VFS: Mounted root secret'),
                 (2500000, 'Run /sbin/init as init process'), (3000000, 'password=secret')])
         elif args[0] == 'systemd-analyze':
@@ -51,6 +51,34 @@ class EarlyBootTests(unittest.TestCase):
             self.assertEqual(call.kwargs['timeout'], .7)
             self.assertEqual(call.kwargs['env']['LC_ALL'], 'C')
         self.assertEqual(len(run.call_args_list), 4)
+
+    def test_kernel_never_substitutes_journal_receipt_time(self):
+        def receipt_only(args, **kwargs):
+            if args[0] == 'journalctl':
+                return subprocess.CompletedProcess(args, 0, '{"__MONOTONIC_TIMESTAMP":"9000000","MESSAGE":"Linux version test"}')
+            return self.fixture(args, **kwargs)
+        with patch.object(profile.subprocess, 'run', side_effect=receipt_only), \
+                patch.object(profile.Path, 'read_text', return_value='20.0 5.0'), \
+                patch.object(profile.Path, 'open', side_effect=FileNotFoundError()):
+            rows = profile.collect(0)
+        kernel = [r for r in rows if r['phase'] == 'kernel_milestone']
+        self.assertEqual(len(kernel), 3)
+        self.assertTrue(all(r['outcome'] == 'UNAVAILABLE' and 'value_seconds' not in r for r in kernel))
+
+    def test_cloud_init_preserves_reported_clock_without_epoch_claim(self):
+        from io import StringIO
+        for start in (6.79, 1796097839.0):
+            status = {'v1': {'init': {'start': start, 'finished': start + 2, 'errors': []}}}
+            with patch.object(profile.subprocess, 'run', side_effect=self.fixture), \
+                    patch.object(profile.Path, 'read_text', return_value='20.0 5.0'), \
+                    patch.object(profile.Path, 'open', return_value=StringIO(json.dumps(status))):
+                rows = [sanitize(r) for r in profile.collect(0)]
+            stage = next(r for r in rows if r['phase'] == 'cloud_init_stage')
+            self.assertEqual(stage['clock'], 'cloud_init_reported')
+            self.assertEqual(stage['start_seconds'], start)
+            self.assertEqual(stage['finish_seconds'], start + 2)
+            self.assertAlmostEqual(stage['duration_seconds'], 2)
+            self.assertNotIn('start_epoch_seconds', stage)
 
     def test_cloud_init_status_uses_documented_data_path(self):
         opened = []

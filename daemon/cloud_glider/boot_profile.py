@@ -105,7 +105,7 @@ def collect(snapshot):
         result.append(unavailable('systemd_units', snapshot))
     try:
         text = run(['journalctl', '-b', '-k', '--no-pager', '-o', 'json',
-                    '--output-fields=__MONOTONIC_TIMESTAMP,MESSAGE', '-n', '32',
+                    '--output-fields=_SOURCE_MONOTONIC_TIMESTAMP,MESSAGE', '-n', '32',
                     '--grep=^(Linux version |VFS: Mounted root|EXT4-fs .*mounted filesystem|Run /(sbin/init|init) as init process)'])
         seen = set()
         for line in text.splitlines():
@@ -114,10 +114,10 @@ def collect(snapshot):
             if not isinstance(message, str):
                 continue
             for label, pattern in KERNEL_MARKERS:
-                if label not in seen and pattern.search(message):
+                if label not in seen and pattern.search(message) and '_SOURCE_MONOTONIC_TIMESTAMP' in entry:
                     seen.add(label)
                     result.append(record('kernel_milestone', unit=label,
-                        value_seconds=number(entry['__MONOTONIC_TIMESTAMP']) / 1e6,
+                        value_seconds=number(entry['_SOURCE_MONOTONIC_TIMESTAMP']) / 1e6,
                         clock='boot_monotonic', outcome='OBSERVED'))
         for label, _ in KERNEL_MARKERS:
             if label not in seen:
@@ -138,13 +138,16 @@ def collect(snapshot):
                 continue
             seen += 1
             start = number(stage['start'])
-            values = dict(unit=name, start_epoch_seconds=start, clock='wallclock',
+            # The status format has used both epoch and uptime across releases.
+            # Keep its original clock unspecified; only same-stage differences
+            # are portable. Systemd provides independent boot-relative bounds.
+            values = dict(unit=name, start_seconds=start, clock='cloud_init_reported',
                           error_count=len(stage.get('errors') or []), outcome='IN_PROGRESS')
             if stage.get('finished'):
                 end = number(stage['finished'])
                 if end < start:
                     raise ValueError('reversed cloud-init timestamps')
-                values.update(finish_epoch_seconds=end, duration_seconds=end-start, outcome='OBSERVED')
+                values.update(finish_seconds=end, duration_seconds=end-start, outcome='OBSERVED')
             result.append(record('cloud_init_stage', **values))
         if not seen:
             result.append(unavailable('cloud_init_stages', snapshot))

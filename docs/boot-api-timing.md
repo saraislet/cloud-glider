@@ -213,10 +213,15 @@ service environments, cloud-init user data and error text are never exported.
 Unavailable sources and stages still in progress remain explicit. Inactive or
 missing units do not acquire invented zero durations.
 
-`value_seconds` for manager, unit and kernel milestones is seconds since the
-kernel's monotonic boot origin. Cloud-init stage timestamps use Unix epoch
-seconds. Snapshot `timestamp` and `boot_elapsed_seconds` permit an approximate
-conversion; EC2 launch/guest UTC differences still have an unknown clock error.
+`value_seconds` for manager and unit timestamps is systemd's monotonic boot
+time. Kernel milestones use the kernel source timestamp
+`_SOURCE_MONOTONIC_TIMESTAMP`, never journal receipt time; missing source clocks
+remain unavailable. Cloud-init `start_seconds`/`finish_seconds` preserve the
+status file's reported clock (`clock=cloud_init_reported`), which can vary by
+cloud-init version. Use their same-stage difference for duration; do not treat
+them as Unix epoch timestamps. Snapshot `timestamp` and `boot_elapsed_seconds`
+permit approximate boot/UTC conversion; EC2 launch/guest UTC differences still
+have an unknown clock error.
 Systemd unit intervals can overlap and represent elapsed service execution or
 activation, not CPU time. Never sum all unit durations into boot time.
 

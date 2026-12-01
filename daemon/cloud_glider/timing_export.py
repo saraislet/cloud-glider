@@ -8,7 +8,7 @@ import time
 import uuid
 
 EVENTS = {'boot_timing', 'api_timing', 'phase_timing', 'family_milestone', 'boot_profile'}
-FIELDS = {'snapshot', 'unit', 'property', 'value_seconds', 'clock', 'active_state', 'sub_state', 'start_epoch_seconds', 'finish_epoch_seconds', 'error_count', 'node_path', 'subject_instance_id', 'event', 'phase', 'service', 'operation', 'duration_seconds', 'outcome',
+FIELDS = {'snapshot', 'unit', 'property', 'value_seconds', 'clock', 'active_state', 'sub_state', 'start_seconds', 'finish_seconds', 'start_epoch_seconds', 'finish_epoch_seconds', 'error_count', 'node_path', 'subject_instance_id', 'event', 'phase', 'service', 'operation', 'duration_seconds', 'outcome',
           'boot_context', 'startup_invocation', 'error_code', 'dry_run', 'timestamp', 'started_at', 'boot_elapsed_seconds', 'ec2_state', 'retiring', 'inspected_instance_id', 'mismatch_fields'}
 
 
