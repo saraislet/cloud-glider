@@ -147,8 +147,7 @@ returns, and accepted ownership transfers. Each node also records first successf
 readiness publication, and a leaf records its terminal state update. Publication
 and acceptance timestamps are client observations after successful writes.
 Recovery of an already-owned child does not synthesize a fresh acceptance.
-Records carry the exporter identity and the subject path. Detailed kernel and
-cloud-init tracing is optional and remains off. Formatting and uploading new
+Records carry the exporter identity and the subject path. The kernel/cloud-init snapshots described below are enabled in this source release. Formatting and uploading new
 daemon milestones run on the existing bounded exporter worker.
 Set `CLOUD_GLIDER_FAMILY_MILESTONES=0` before daemon startup for baseline
 collection with the existing telemetry enabled.
@@ -208,7 +207,7 @@ consume CPU and delay diagnostic uploads; it is not free instrumentation.
 
 Snapshots retain systemd manager boot timestamps, start/exit/activation timestamps
 and states for an explicit set of boot units, selected kernel journal milestones,
-cloud-init stage start/finish times and error counts, and available
+cloud-init `/var/lib/cloud/data/status.json` stage start/finish times and error counts, and available
 `systemd-analyze time` component durations. Raw journals, kernel command lines,
 service environments, cloud-init user data and error text are never exported.
 Unavailable sources and stages still in progress remain explicit. Inactive or
