@@ -26,8 +26,10 @@ The initializer now sets inheritance for new EC2 configurations. `--binary-fanou
 selects binary mode; omission selects one child. It remains dry-run by default
 and cannot overwrite existing records. Existing table migration requires a
 reviewed conditional operator update while no cycle is live. Keep propagation
-disabled until the complete handoff can be observed. Use the normal START
-command, which pins settings and supplies enabled initial state to the seed.
+disabled until the complete handoff can be observed. After migrating to [artifact-only approval](control-release.md#migrate-to-artifact-only-approval),
+changing fan-out, depth or timing does not invalidate the AMI/daemon approval.
+Use the normal START command, which validates and pins the full run settings and
+supplies enabled initial state to the seed.
 Low-level paused bootstrap is not supported for inherited cycles.
 
 BOOTSTRAP/REQUEST stores the cycle configuration digest, initial enabled state

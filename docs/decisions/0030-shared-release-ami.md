@@ -2,6 +2,9 @@
 
 **Status** Accepted; sandbox adopted on 2026-11-30 with a passing private release receipt.
 
+The fingerprint scope is superseded by [decision 0032](0032-artifact-only-approval.md);
+CONTROL ownership and the coordinated release protocol remain unchanged.
+
 ## Decision
 
 Keep the approved AMI, artifact identity, numeric launch-template pin and

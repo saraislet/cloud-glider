@@ -23,9 +23,8 @@ def set_depth(release, depth):
             control.get('control_sha256') == {'S': fingerprint(control)}, 'Release is not READY')
     require(control.get('configuration_inheritance') == {'BOOL': True} and
             control.get('propagation_backend') == {'S': 'ec2'}, 'Smoke requires inherited EC2')
-    changes = {'max_generation': {'N': str(depth)}, 'release_revision': {'S': uuid.uuid4().hex}}
-    changes['control_sha256'] = {'S': fingerprint({**control, **changes})}
-    release.transaction(snapshot, changes, {'control_revision': changes['release_revision']}, remove_request=('control_sha256',))
+    changes = {'max_generation': {'N': str(depth)}}
+    release.transaction(snapshot, changes)
     return {**control, **changes}
 
 

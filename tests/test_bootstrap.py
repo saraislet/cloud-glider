@@ -176,7 +176,7 @@ class BootstrapTests(unittest.TestCase):
             original(**kw)
             self.control['template_s3_version_id'] = {'S': 'changed'}
         self.ddb.update_item.side_effect = update
-        with self.assertRaisesRegex(RuntimeError, 'Approved control changed'):
+        with self.assertRaisesRegex(RuntimeError, 'Launch configuration changed'):
             self.run_request()
         self.ec2.run_instances.assert_not_called()
 
