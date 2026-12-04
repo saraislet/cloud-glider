@@ -14,35 +14,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DAEMON_ROOT = ROOT / "daemon"
-SOURCE_FILES = (
-    Path("bin/cloud-glider"),
-    Path("cloud_glider/__init__.py"),
-    Path("cloud_glider/daemon.py"),
-    Path("cloud_glider/aws_sdk.py"),
-    Path("cloud_glider/sdk_common.py"),
-    Path("cloud_glider/errors.py"),
-    Path("cloud_glider/timing.py"),
-    Path("cloud_glider/timing_export.py"),
-    Path("cloud_glider/boot_profile.py"),
-    Path("cloud_glider/ec2_daemon.py"),
-    Path("cloud_glider/ec2_sdk.py"),
-    Path("cloud_glider/inherited.py"),
-    Path("cloud_glider/family_daemon.py"),
-    Path("cloud_glider/family_sdk.py"),
-    Path("requirements.txt"),
-)
+SOURCE_FILES = (Path('bin/cloud-glider-go'),Path('bin/cloud-glider-boot'))
 
 
 def build(output: Path) -> dict[str, object]:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('build_go_daemon', ROOT/'scripts/build_go_daemon.py')
+    native_builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native_builder)
+    native = ROOT / '.artifacts/go/bin/cloud-glider-go'
+    go_receipt = native_builder.build(native)
+    boot = ROOT / '.artifacts/go/bin/cloud-glider-boot'
+    boot_receipt = native_builder.build(boot,command='cloud-glider-boot')
+    archive_files = SOURCE_FILES
     output.parent.mkdir(parents=True, exist_ok=True)
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
-        for relative in SOURCE_FILES:
-            source = DAEMON_ROOT / relative
+        for relative in archive_files:
+            source = native if relative == Path('bin/cloud-glider-go') else boot
             data = source.read_bytes()
             info = tarfile.TarInfo(str(relative))
             info.size = len(data)
-            info.mode = 0o755 if relative == Path("bin/cloud-glider") else 0o644
+            info.mode = 0o755
             info.mtime = 0
             info.uid = info.gid = 0
             info.uname = info.gname = "root"
@@ -55,7 +48,9 @@ def build(output: Path) -> dict[str, object]:
         "artifact": str(output),
         "sha256": hashlib.sha256(data).hexdigest(),
         "size_bytes": len(data),
-        "files": [str(path) for path in SOURCE_FILES],
+        "files": [str(path) for path in archive_files],
+        "go_binary": go_receipt,
+        "boot_binary":boot_receipt,
     }
 
 

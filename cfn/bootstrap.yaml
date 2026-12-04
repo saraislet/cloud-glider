@@ -600,7 +600,7 @@ Resources:
               # Static bootstrap pins must agree with the versioned seed and artifact.
               import base64
               userdata = base64.b64decode(data['UserData']).decode()
-              raw = json.loads(userdata.split("<<'JSON'", 1)[1].split('JSON', 1)[0])
+              raw = startup_config(userdata)
               require(raw.get('propagation_backend') == 'ec2' and raw.get('daemon_delivery_mode') == 'baked' and raw.get('generation_table_name') == params['GenerationTableName'], 'Launch template backend mismatch')
               for field, param in {'template_sha256': 'TemplateSha256', 'template_s3_version_id': 'TemplateS3VersionId',
                       'daemon_artifact_sha256': 'DaemonArtifactSha256', 'daemon_artifact_version_id': 'DaemonArtifactVersionId',
@@ -611,12 +611,24 @@ Resources:
               return data
 
 
+          def startup_config(startup):
+              if startup.lstrip().startswith('{'):
+                  payload=json.loads(startup)
+                  require(set(payload)=={'schema_version','config'} and payload['schema_version']=='go-bootstrap-v1' and isinstance(payload['config'],dict), 'Invalid native startup envelope')
+                  return payload['config']
+              return json.loads(startup.split("<<'JSON'\n",1)[1].split('\nJSON',1)[0])
+
+
           def root_launch(control, params, request_id, data):
               """Use executable startup from the verified numeric template; vary only JSON."""
               startup = base64.b64decode(data['UserData'], validate=True).decode()
-              prefix, remainder = startup.split("<<'JSON'\n", 1)
-              original, suffix = remainder.split('\nJSON', 1)
-              raw = json.loads(original)
+              native = startup.lstrip().startswith('{')
+              raw = startup_config(startup)
+              if native:
+                  require('CycleConfiguration' in params, 'Native bootstrap requires inherited configuration')
+              else:
+                  prefix, remainder = startup.split("<<'JSON'\n", 1)
+                  _, suffix = remainder.split('\nJSON', 1)
               tags = {'project': 'cloud-glider', 'environment': params['Environment'],
                   'owner': params['Owner'], 'purpose': 'generation-compute', 'propagation-backend': 'ec2',
                   'bootstrap-request-id': request_id, 'generation': '000000',
@@ -626,7 +638,8 @@ Resources:
               if 'CycleConfiguration' in params:
                   raw['inherited_configuration'] = json.loads(params['CycleConfiguration'])
                   tags.update({'node-path': 'r', 'configuration-sha256': params['ConfigurationSha256']})
-              startup = prefix + "<<'JSON'\n" + json.dumps(raw, sort_keys=True, separators=(',', ':')) + '\nJSON' + suffix
+              startup = (json.dumps({'schema_version':'go-bootstrap-v1','config':raw},sort_keys=True,separators=(',',':'))+'\n' if native else
+                         prefix + "<<'JSON'\n" + json.dumps(raw, sort_keys=True, separators=(',', ':')) + '\nJSON' + suffix)
               require(len(startup.encode()) <= 16384, 'Bootstrap user data exceeds EC2 limit')
               identity = {'account': control['approved_account_id']['S'], 'environment': params['Environment'],
                   'cycle': request_id, 'template': control['launch_template_id']['S'],

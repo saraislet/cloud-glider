@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.request_bootstrap import approval_matches, fingerprint
 from scripts.shared_ami_release import verify_evidence
+from scripts.startup_data import startup_config
 
 STACKS = {
     'foundation': ('cloud-glider-sandbox', 'AllowedImageId', 'release'),
@@ -408,7 +409,7 @@ class Release:
         outputs, launch = self.launch(stacks['launch_template'])
         require(outputs['LaunchTemplateId'] == native(control, 'launch_template_id') and
                 launch['ImageId'] == native(control, 'approved_image_id'), 'Launch identity differs')
-        guest = json.loads(base64.b64decode(launch['UserData']).decode().split("<<'JSON'\n", 1)[1].split('\nJSON', 1)[0])
+        guest = startup_config(base64.b64decode(launch['UserData']).decode())
         for parameter, field in PIN_PARAMS.items():
             guest_field = {'TemplateBucket': 'template_bucket', 'TemplateKey': 'template_key',
                            'BootstrapVersion': 'bootstrap_version', 'TemplateVersion': 'template_version'}.get(parameter, field)

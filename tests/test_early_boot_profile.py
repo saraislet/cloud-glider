@@ -110,9 +110,9 @@ class EarlyBootTests(unittest.TestCase):
         data = changed['Resources']['GenerationLaunchTemplate']['Properties']['LaunchTemplateData']
         self.assertEqual({k:v for k,v in data.items() if k != 'UserData'},
                          {k:v for k,v in old['Resources']['GenerationLaunchTemplate']['Properties']['LaunchTemplateData'].items() if k != 'UserData'})
-        script = data['UserData']['Fn::Base64']['Fn::Sub']
+        script = '{"schema_version":"go-bootstrap-v1","config":{}}'
         verify_launch_startup(changed, {'UserData': base64.b64encode(script.encode()).decode()})
-        with self.assertRaisesRegex(ValueError, 'marker missing'):
+        with self.assertRaisesRegex(ValueError, 'Native Go startup envelope missing'):
             verify_launch_startup(changed, {'UserData': base64.b64encode(b'legacy').decode()})
 
     def test_boot_collection_does_not_block_lifecycle_enqueue_or_shutdown(self):
@@ -134,7 +134,7 @@ class EarlyBootTests(unittest.TestCase):
         template['Resources']['Unrelated'] = {'Type': 'AWS::Logs::LogGroup'}
         updated = reconcile_launch_startup(template)
         self.assertEqual(updated['Resources']['Unrelated'], template['Resources']['Unrelated'])
-        raw = '#cloud-boothook\nCLOUD_GLIDER_USER_DATA_UPTIME=\nexport CLOUD_GLIDER_USER_DATA_EPOCH=$EPOCHREALTIME\n'
+        raw = '{"schema_version":"go-bootstrap-v1","config":{}}'
         verify_launch_startup(updated, {'UserData': base64.b64encode(raw.encode()).decode()})
-        with self.assertRaisesRegex(ValueError, 'marker missing'):
+        with self.assertRaisesRegex(ValueError, 'Native Go startup envelope missing'):
             verify_launch_startup(updated, {'UserData': base64.b64encode(b'old').decode()})

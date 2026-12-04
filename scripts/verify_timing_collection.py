@@ -63,7 +63,10 @@ def validate(records, *, require_boot=True, expected=None):
         if h.hexdigest()!=m['sha256']:raise ValueError('CorruptTimingDigest')
         if require_boot:
             phases=[r.get('phase') for r in rs.values() if r.get('event')=='boot_timing']
-            for phase in ('entrypoint_started','runtime_imports','ec2_runtime_imports','sdk_initialization'):
+            languages={r.get('runtime_language','python') for r in rs.values()}
+            if len(languages)!=1 or not languages <= {'python','go'}:raise ValueError('MixedTimingRuntime')
+            required=('entrypoint_started','configuration_load','sdk_initialization') if languages=={'go'} else ('entrypoint_started','runtime_imports','ec2_runtime_imports','sdk_initialization')
+            for phase in required:
                 if phase not in phases:raise ValueError('MissingBootPhase:'+phase)
             contexts={r.get('boot_context') for r in rs.values() if r.get('phase')=='baked_image_verification'}
             if not {'user_data','service_pre'} <= contexts:raise ValueError('MissingVerifierRecords')

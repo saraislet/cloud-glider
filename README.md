@@ -1,5 +1,10 @@
 # Cloud Glider
 
+The current source includes a [native Go daemon](docs/go-daemon.md) for inherited
+EC2 families, with modular AWS SDK clients and the existing lifecycle fences.
+Its deployment and live validation require the complete AMI release process;
+source support alone is not evidence of a verified release.
+
 Source now includes live-agent support for inherited single-successor and binary
 EC2 families. Deployment requires a matching rebuilt AMI, immutable artifacts,
 reviewed launch-template pins and bootstrap update. See
