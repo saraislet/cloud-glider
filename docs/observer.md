@@ -235,8 +235,14 @@ Correction observation times cannot reconstruct missed historical termination
 times; lifetime remains an observation metric. Regression tests cover retained
 readiness after termination and CURRENT advancing to another predecessor.
 
-A compact run selector lists history newest first. Only the selected run is
-displayed, with explicit generation labels and state text; rows wrap within the
+A compact run selector lists history newest first. In Live mode, the first
+snapshot selects the newest propagation run, and an observation from a newer
+run automatically switches the selection and clears the previous instance
+inspector. A reconnect snapshot also selects a newer run missed while disconnected.
+You can select an older run to inspect it; ordinary updates and reconnects with
+the same known runs preserve that selection until another newer run arrives.
+Late observations from older runs do not switch it. Replay keeps manual run
+selection. Only the selected run is displayed, with explicit generation labels and state text; rows wrap within the
 panel instead of adding horizontal width. Summary counts refer to that run. Each completed run freezes its observation duration at its last confirmed
 termination; prior run history remains available. The lifecycle controller, not
 the read-only Observer, performs automatic terminal cleanup (decision 0023).
