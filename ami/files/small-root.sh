@@ -26,7 +26,7 @@ rsync -aHAXx --numeric-ids / "$root/" \
   --exclude=/tmp/* --exclude=/mnt/* --exclude=/media/* --exclude=/lost+found \
   --exclude=/boot/efi/* --exclude=/home/* --exclude=/root/* \
   --exclude=/var/lib/cloud/* --exclude=/var/lib/amazon/* --exclude=/var/lib/snapd/* \
-  --exclude=/var/log/* --exclude=/var/cache/apt/* --exclude=/var/lib/apt/lists/*
+  --exclude=/var/log/* --exclude=/var/cache/apt/*
 # /boot may be a separate filesystem on the source AMI, so the root rsync
 # above deliberately does not traverse it. Copy it explicitly, excluding the
 # source ESP and GRUB configuration; both are rebuilt for the target disk.
@@ -104,10 +104,24 @@ for kernel in "${kernels[@]}"; do
 done
 printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
 chmod 0755 "$root/usr/sbin/policy-rc.d"
+# Ubuntu's GRUB package tools depend on Python. The already-installed removable
+# EFI loader and generated configuration are the boot artifacts, so retain them
+# across package removal and verify them again below.
+mkdir -p /var/tmp/cloud-glider-boot-backup
+rsync -aHAX "$root/boot/" /var/tmp/cloud-glider-boot-backup/
+mapfile -t boot_packages < <(chroot "$root" dpkg-query -W -f='${binary:Package} ${db:Status-Abbrev}\n' |
+  awk '$2 == "ii" && ($1 == "shim-signed" || $1 == "grub-efi-arm64-signed" || $1 == "grub2-common" || $1 == "grub-common") {print $1}')
+if [ "${#boot_packages[@]}" -gt 0 ]; then
+  chroot "$root" env DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 apt-get remove -y "${boot_packages[@]}"
+fi
 mapfile -t python_packages < <(chroot "$root" dpkg-query -W -f='${binary:Package} ${db:Status-Abbrev}\n' |
   awk '$2 == "ii" && ($1 ~ /^python/ || $1 ~ /^libpython/) {print $1}')
 chroot "$root" env DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 apt-get purge -y cloud-init netplan.io "${python_packages[@]}"
 chroot "$root" env DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 apt-get autoremove --purge -y
+rsync -aHAX /var/tmp/cloud-glider-boot-backup/ "$root/boot/"
+test -s "$root/boot/efi/EFI/BOOT/BOOTAA64.EFI"
+test -s "$root/boot/grub/grub.cfg"
+rm -rf "$root/var/lib/apt/lists/"*
 rm -f "$root/usr/sbin/policy-rc.d"
 # Remove only residual interpreter/cache paths after dpkg has purged their owners.
 rm -rf "$root/usr/lib/python3" "$root/usr/lib/python3.12" "$root/usr/local/lib/python3.12"
