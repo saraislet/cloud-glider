@@ -7,9 +7,11 @@ inherited EC2 families. Legacy configurations require their existing Python imag
 there is no automatic language fallback inside this release.
 
 Use Go **1.26.0** and the committed `daemon-go/go.mod` / `go.sum`. For a local
-toolchain outside PATH, set `GLIDER_GO=/absolute/path/to/go`. Populate the dedicated
-module cache once with `GOMODCACHE=$PWD/.artifacts/go/module-cache go -C daemon-go
-mod download all`; normal artifact builds then require no dependency network.
+toolchain outside PATH, set `GLIDER_GO=/absolute/path/to/go`. The builder resolves
+the exact official toolchain if the default Go differs and populates a dedicated
+module cache from committed pins with checksum verification. Cached builds work
+offline. An explicit `GLIDER_GO` must already be the pinned version. Existing CI
+workflows and permissions remain unchanged.
 
 ```sh
 GOCACHE=$PWD/.artifacts/go/build-cache \

@@ -42,6 +42,7 @@ func TestTimingReceiptsValidateWithPython(t *testing.T) {
 	for _, context := range []string{"user_data", "service_pre"} {
 		exporter.Enqueue(M{"event": "boot_timing", "phase": "baked_image_verification", "boot_context": context, "outcome": "PASSED", "duration_seconds": 0.000003, "boot_elapsed_seconds": 1.0}, false)
 	}
+	exporter.Milestone(M{"event": "family_milestone", "phase": "ready", "node_path": "r", "timestamp": 100.0, "subject_instance_id": "i-11111111111111111"})
 	exporter.mu.Lock()
 	exporter.sealed = true
 	close(exporter.seal)

@@ -6,7 +6,11 @@ import (
 )
 
 func (g *Gateway) milestone(phase, path, id string) {
-	g.Emit("family_milestone", M{"phase": phase, "node_path": path, "subject_instance_id": id, "timestamp": float64(g.Now().UnixNano()) / 1e9})
+	var subject any
+	if id != "" {
+		subject = id
+	}
+	g.Emit("family_milestone", M{"phase": phase, "node_path": path, "subject_instance_id": subject, "timestamp": float64(g.Now().UnixNano()) / 1e9})
 }
 func (g *Gateway) runRequest(spec M) M {
 	tags := []any{}

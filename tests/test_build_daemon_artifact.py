@@ -1,4 +1,5 @@
 import hashlib
+import json
 import importlib.util
 import tarfile
 import tempfile
@@ -17,6 +18,11 @@ SPEC.loader.exec_module(build_daemon_artifact)
 
 
 class BuildDaemonArtifactTests(unittest.TestCase):
+    def test_cli_stdout_is_a_json_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result=subprocess.run([sys.executable,str(MODULE_PATH),'--output',str(Path(directory)/'daemon.tar.gz')],capture_output=True,text=True,check=True)
+            receipt=json.loads(result.stdout)
+            self.assertEqual(receipt['go_binary']['module_verification'],'all modules verified')
     def test_build_is_deterministic_and_executable(self):
         with tempfile.TemporaryDirectory() as directory:
             first = Path(directory) / "first.tar.gz"

@@ -55,6 +55,23 @@ func NewTelemetry() *Telemetry {
 	return &Telemetry{Enabled: os.Getenv("CLOUD_GLIDER_TIMING_EXPORT") == "1"}
 }
 func (t *Telemetry) Emit(event string, fields M) {
+	if event == "family_milestone" {
+		if !t.Enabled {
+			return
+		}
+		if v, ok := os.LookupEnv("CLOUD_GLIDER_FAMILY_MILESTONES"); ok && v != "1" {
+			return
+		}
+		t.mu.Lock()
+		exporter := t.exporter
+		t.mu.Unlock()
+		if exporter != nil {
+			r := clone(fields)
+			r["event"] = event
+			exporter.Milestone(r)
+		}
+		return
+	}
 	r := clone(fields)
 	r["event"] = event
 	r["schema_version"] = 1
@@ -167,6 +184,7 @@ type Exporter struct {
 	identity                                            M
 	mu                                                  sync.Mutex
 	queue                                               chan queued
+	milestones                                          chan M
 	bytes, accepted, dropped, uploaded, errors, retries int
 	digest                                              hash.Hash
 	sealed                                              bool
@@ -175,7 +193,14 @@ type Exporter struct {
 }
 
 func NewExporter(c Caller, group, stream string, identity M) *Exporter {
-	return &Exporter{caller: c, group: group, stream: stream, producer: randomID(), identity: clone(identity), queue: make(chan queued, 2048), digest: sha256.New(), seal: make(chan struct{}), done: make(chan struct{})}
+	return &Exporter{caller: c, group: group, stream: stream, producer: randomID(), identity: clone(identity), queue: make(chan queued, 2048), milestones: make(chan M, 16), digest: sha256.New(), seal: make(chan struct{}), done: make(chan struct{})}
+}
+func (e *Exporter) Milestone(r M) {
+	select {
+	case e.milestones <- clone(r):
+	default:
+		e.Drop()
+	}
 }
 
 var timingEvents = map[string]bool{"boot_timing": true, "api_timing": true, "phase_timing": true, "family_milestone": true, "boot_profile": true}
@@ -341,6 +366,15 @@ func (e *Exporter) run() {
 			snapshot++
 			due = time.Now().Add(5 * time.Second)
 		}
+	drain:
+		for {
+			select {
+			case r := <-e.milestones:
+				e.Enqueue(r, true)
+			default:
+				break drain
+			}
+		}
 		batch := []string{}
 		deadline := time.NewTimer(200 * time.Millisecond)
 	collect:
@@ -378,7 +412,7 @@ func (e *Exporter) run() {
 			}
 		}
 		e.mu.Lock()
-		finished := e.sealed && len(e.queue) == 0
+		finished := e.sealed && len(e.queue) == 0 && len(e.milestones) == 0
 		if finished {
 			marker := clone(e.identity)
 			for k, v := range (M{"schema_version": 2, "event": "timing_collection_complete", "producer_id": e.producer, "accepted": e.accepted, "uploaded": e.uploaded, "dropped": e.dropped, "upload_errors": e.errors, "upload_retries": e.retries, "sha256": hex.EncodeToString(e.digest.Sum(nil)), "complete": e.dropped == 0 && e.errors == 0 && e.uploaded == e.accepted}) {
