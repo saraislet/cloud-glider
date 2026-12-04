@@ -25,8 +25,14 @@ def operator_defaults():
         'last_result_sequence': {'N': '0'}, 'cycle_initialized': {'BOOL': False},
     }
 
+# Release approval identifies executable artifacts only. Run settings are pinned
+# separately in the immutable cycle configuration. Keep both implementations equal.
+APPROVAL_FIELDS = ('approved_image_id', 'daemon_artifact_bucket', 'daemon_artifact_key',
+                   'daemon_artifact_version_id', 'daemon_artifact_sha256')
+
 def fingerprint(control):
-    approved = {k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {'propagation_enabled', 'updated_at', 'updated_by', 'control_sha256', 'release_status', 'release_token'}}
+    """Hash the approved AMI and versioned daemon artifact identity."""
+    approved = {k: control[k] for k in APPROVAL_FIELDS if k in control}
     return hashlib.sha256(json.dumps(approved, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 

@@ -34,6 +34,30 @@ class FamilyBootstrapTests(unittest.TestCase):
         fixture.control["max_generation"] = {"N": "9"}
         self.assertEqual(test_cleanup.controller.parameters(fixture.control, fixture.env, "1", request), params)
 
+    def test_approved_chain_can_start_binary_with_same_artifacts(self):
+        fixture = self.fixture()
+        controller = test_cleanup.controller
+        fixture.control.update(binary_fanout_enabled={"BOOL": False},
+                               approved_image_id={"S": "ami-approved"},
+                               release_revision={"S": "artifact-release"},
+                               release_status={"S": "READY"})
+        digest = controller.fingerprint(fixture.control)
+        fixture.control['control_sha256'] = {"S": digest}
+        fixture.request.pop('control_sha256')
+        fixture.request['control_revision'] = fixture.control['release_revision']
+        chain = controller.inherited_envelope(fixture.control, '1', True)
+        fixture.control.update(binary_fanout_enabled={"BOOL": True}, max_generation={"N": "2"})
+        self.assertEqual(controller.fingerprint(fixture.control), digest)
+        fixture.submit('start_requested')
+        self.assertEqual(fixture.control['operation_status'], {"S": "SUBMITTED"})
+        startup = fixture.ec2.run_instances.call_args.kwargs['UserData']
+        config = json.loads(startup.split("<<'JSON'", 1)[1].split('JSON', 1)[0])
+        envelope = config['inherited_configuration']
+        self.assertTrue(envelope['settings']['binary_fanout_enabled'])
+        self.assertEqual(envelope['settings']['max_generation'], 2)
+        self.assertNotEqual(envelope['sha256'], chain['sha256'])
+        self.assertEqual(envelope['sha256'], fixture.request['cycle_configuration_sha256']['S'])
+
     def test_binary_requires_inherited_ec2_and_valid_depth(self):
         fixture = self.fixture()
         for name, value in (("max_generation", {"N": "10"}), ("binary_fanout_enabled", {"S": "true"})):

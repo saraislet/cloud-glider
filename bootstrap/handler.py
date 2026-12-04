@@ -101,9 +101,22 @@ def operator_defaults():
         'last_result_sequence': {'N': '0'}, 'cycle_initialized': {'BOOL': False},
     }
 
+# Release approval identifies executable artifacts only. Run settings are pinned
+# separately in the immutable cycle configuration. Keep both implementations equal.
+APPROVAL_FIELDS = ('approved_image_id', 'daemon_artifact_bucket', 'daemon_artifact_key',
+                   'daemon_artifact_version_id', 'daemon_artifact_sha256')
+
 def fingerprint(item):
-    item = {k: v for k, v in item.items() if k not in OPERATOR_FIELDS | {'propagation_enabled', 'updated_at', 'updated_by', 'control_sha256', 'release_status', 'release_token'}}
-    return hashlib.sha256(json.dumps(item, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    """Hash the approved AMI and versioned daemon artifact identity."""
+    approved = {k: item[k] for k in APPROVAL_FIELDS if k in item}
+    return hashlib.sha256(json.dumps(approved, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def submission_configuration(control):
+    """Freeze all launch inputs during submission, independently of approval."""
+    return {k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {
+        'propagation_enabled', 'updated_at', 'updated_by', 'control_sha256',
+        'release_status', 'release_token'}}
 
 
 def approval_reference(control):
@@ -454,7 +467,8 @@ def process(event_request, ddb, s3, ec2, env):
     claim_submission(ddb, table, request_id, launch['ClientToken'])
     fresh = snapshot(ddb, table)
     guard(*fresh, event_request, env, 'CREATING')
-    require(fingerprint(fresh[0]) == fingerprint(control), 'Approved control changed before provisioning')
+    require(submission_configuration(fresh[0]) == submission_configuration(control),
+            'Launch configuration changed before provisioning')
     root_submit = time.time()
     result = ec2.run_instances(**launch)
     require(len(result.get('Instances', [])) == 1, 'Ambiguous bootstrap response; inspect manually')

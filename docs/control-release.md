@@ -35,8 +35,9 @@ requests START or enables propagation.
 - `smoke_stack_id`: exact deleted smoke stack ARN, retaining explicit guest PASS
   for this AMI and archive digest.
 - `release_revision`: coordinator-assigned revision identifying the approval.
-- `control_sha256`: fingerprint of the approved CONTROL configuration, excluding
-  itself, existing operational fields, `release_status` and `release_token`.
+- `control_sha256`: artifact approval fingerprint covering only `approved_image_id`
+  and the daemon artifact bucket, key, S3 version ID and SHA-256 digest. Run settings,
+  template pins, release metadata and operational fields are excluded.
 - `release_status`: `UPDATING` or `READY`; `release_token` fences the release owner.
 
 BOOTSTRAP owns lifecycle state and `control_revision`, a reference to
@@ -91,8 +92,12 @@ After building and smoke-testing a candidate and publishing its versioned
 artifacts, stage its approved image, artifact tuple, source commit and smoke ARN
 on CONTROL through the existing conditional operator path while idle. Preserve
 the current numeric launch pin until CloudFormation returns the new version.
-Changing approved settings invalidates the stored fingerprint and blocks START
-until the release command verifies and finalizes the configuration. Do not
+Changing the approved AMI or daemon artifact identity invalidates the stored
+fingerprint and blocks START until the release command verifies and finalizes the
+artifacts. Changing `binary_fanout_enabled`, `max_generation` or timing settings
+does not require artifact reapproval. These settings remain validated and are
+pinned in the next cycle snapshot; edits do not change an active inherited run.
+Template and deployment pins retain their separate consistency checks. Do not
 manually recompute the fingerprint or mark a release READY.
 
 The command checks idle CURRENT, cleaned BOOTSTRAP, no HOLD, no pending command,
@@ -139,3 +144,17 @@ Propagation remained disabled; no trial was started. Other deployments still
 require their own passing receipt. Tests cover legacy compatibility, stale
 approvals, concurrent requests, partial stack failure, final gate failure, retry
 and numeric version reconciliation.
+
+## Migrate to artifact-only approval
+
+Decision [0032](decisions/0032-artifact-only-approval.md) narrows the fingerprint;
+it does not change the full cycle configuration digest. Existing full-CONTROL
+fingerprints are not accepted as artifact approval by the new controller.
+Finish and clean the active cycle first. From a checkout containing this change,
+run `./scripts/release_sandbox.sh --plan`, inspect the plan, then apply
+`./scripts/release_sandbox.sh`. The existing coordinator pauses the listener,
+installs the matching bootstrap implementation and writes the new fingerprint
+and revision through its conditional release flow before restoring READY.
+Retain the passing `propagation-ready.json` receipt. No new AMI or daemon build
+is required when the existing artifacts and smoke evidence still verify.
+Until that promotion completes, deployed controllers retain their old behavior.

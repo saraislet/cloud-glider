@@ -268,18 +268,53 @@ class CoordinatorTests(unittest.TestCase):
 
 
 class ApprovalTests(unittest.TestCase):
-    def test_fingerprint_has_no_self_reference_and_covers_launch_pins(self):
+    def test_fingerprint_covers_only_ami_and_daemon_identity(self):
         control, _, _, request = fixture()
         self.assertTrue(approval_matches(control, request))
         self.assertEqual(approval_reference(control), {'control_revision': {'S': 'initial-revision'}})
         self.assertEqual(bootstrap.fingerprint(control), fingerprint(control))
-        for field in ('approved_image_id', 'launch_template_version', 'daemon_artifact_version_id'):
+        for field in ('approved_image_id', 'daemon_artifact_bucket', 'daemon_artifact_key',
+                      'daemon_artifact_version_id', 'daemon_artifact_sha256'):
             changed = {**control, field: {'S': 'different'}}
             self.assertFalse(approval_matches(changed, request))
         self.assertEqual(fingerprint(control), fingerprint({**control, 'control_sha256': {'S': 'ignored'}}))
         self.assertFalse(approval_matches(control, {**request, 'control_revision': {'S': 'stale'}}))
         self.assertFalse(approval_matches(control, {**request, 'control_sha256': control['control_sha256']}))
         self.assertFalse(approval_matches({**control, 'release_status': {'S': 'UPDATING'}}, request))
+
+    def test_nonartifact_settings_do_not_require_artifact_reapproval(self):
+        control, _, _, request = fixture()
+        for field in control.keys() - set(bootstrap.APPROVAL_FIELDS):
+            with self.subTest(field=field):
+                changed = {**control, field: {'S': 'changed'}}
+                self.assertEqual(fingerprint(control), fingerprint(changed))
+                self.assertEqual(bootstrap.fingerprint(changed), fingerprint(changed))
+        for field, value in [('binary_fanout_enabled', {'BOOL': True}),
+                             ('max_generation', {'N': '2'}),
+                             ('control_poll_seconds', {'N': '3'}),
+                             ('launch_template_version', {'S': '20'}),
+                             ('template_s3_version_id', {'S': 'new-version'})]:
+            with self.subTest(field=field):
+                changed = {**control, field: value}
+                self.assertTrue(approval_matches(changed, request))
+                self.assertTrue(bootstrap.approval_matches(changed, request))
+
+    def test_removing_any_artifact_identity_field_invalidates_approval(self):
+        control, _, _, request = fixture()
+        for field in bootstrap.APPROVAL_FIELDS:
+            with self.subTest(field=field):
+                changed = {k: v for k, v in control.items() if k != field}
+                self.assertFalse(approval_matches(changed, request))
+                self.assertFalse(bootstrap.approval_matches(changed, request))
+
+    def test_old_full_control_hash_requires_coordinated_migration(self):
+        control, _, _, request = fixture()
+        old_scope = bootstrap.submission_configuration(control)
+        old_hash = hashlib.sha256(json.dumps(old_scope, sort_keys=True,
+                                            separators=(',', ':')).encode()).hexdigest()
+        control['control_sha256'] = {'S': old_hash}
+        self.assertFalse(approval_matches(control, request))
+        self.assertFalse(bootstrap.approval_matches(control, request))
 
     def test_bootstrap_uses_revision_and_rejects_stale_or_unfinished_control(self):
         original = bootstrap_fixture.BootstrapTests()
