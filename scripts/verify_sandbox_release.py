@@ -123,6 +123,12 @@ def smoke_result(text, digest):
             require(result.get('daemon_sha256') == digest, 'Smoke digest differs')
             require(result.get('ec2_contract') == 'EC2_BAKED_CONTRACT_PASS' and
                     result.get('free_bytes', 0) >= 384 * 1024 * 1024, 'Smoke contract/headroom failed')
+            if result.get('runtime_language') == 'go':
+                native=result.get('go_build')
+                require(result.get('go_contract') == 'GO_EC2_FAMILY_CONTRACT_PASS' and
+                        isinstance(native,dict) and native.get('goos') == 'linux' and
+                        native.get('goarch') == 'arm64' and native.get('go_version') == 'go1.26.0',
+                        'Native Go smoke contract failed')
             return result
     raise ValueError('Explicit guest smoke result is missing')
 
@@ -237,6 +243,8 @@ def main():
             'Smoke evidence belongs to another AMI')
     result = (smoke_signal_result(smoke, a.daemon_sha256) if a.smoke_signal else
               smoke_result(a.smoke_console.read_text(), a.daemon_sha256))
+    if result.get('runtime_language') == 'go':
+        require(result['go_build']['source_commit'] == a.source_commit, 'Native Go source differs')
     # Re-read mutable controls after collection; never publish stale idle proof.
     require(control == get('CONTROL') and request == get('BOOTSTRAP', 'REQUEST') and
             current == get('CURRENT') and hold == get('HOLD', 'ACTIVE'), 'State changed during validation')

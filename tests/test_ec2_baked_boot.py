@@ -93,6 +93,7 @@ class Ec2BakedBootTests(unittest.TestCase):
         self.assertIn("After=network-online.target cloud-init.service", unit)
         self.assertIn("Wants=network-online.target", unit)
         self.assertIn("--context service_pre", unit)
+        self.assertIn('ExecStart=/opt/cloud-glider/bin/cloud-glider-go --config',unit)
 
     def test_actual_inherited_successor_hook_starts_only_after_verification(self):
         from test_family_daemon import family_config

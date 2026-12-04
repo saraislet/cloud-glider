@@ -34,15 +34,22 @@ SOURCE_FILES = (
 
 
 def build(output: Path) -> dict[str, object]:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('build_go_daemon', ROOT/'scripts/build_go_daemon.py')
+    native_builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native_builder)
+    native = ROOT / '.artifacts/go/bin/cloud-glider-go'
+    go_receipt = native_builder.build(native)
+    archive_files = (*SOURCE_FILES, Path('bin/cloud-glider-go'))
     output.parent.mkdir(parents=True, exist_ok=True)
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
-        for relative in SOURCE_FILES:
-            source = DAEMON_ROOT / relative
+        for relative in archive_files:
+            source = native if relative == Path('bin/cloud-glider-go') else DAEMON_ROOT / relative
             data = source.read_bytes()
             info = tarfile.TarInfo(str(relative))
             info.size = len(data)
-            info.mode = 0o755 if relative == Path("bin/cloud-glider") else 0o644
+            info.mode = 0o755 if relative in (Path("bin/cloud-glider"), Path('bin/cloud-glider-go')) else 0o644
             info.mtime = 0
             info.uid = info.gid = 0
             info.uname = info.gname = "root"
@@ -55,7 +62,8 @@ def build(output: Path) -> dict[str, object]:
         "artifact": str(output),
         "sha256": hashlib.sha256(data).hexdigest(),
         "size_bytes": len(data),
-        "files": [str(path) for path in SOURCE_FILES],
+        "files": [str(path) for path in archive_files],
+        "go_binary": go_receipt,
     }
 
 

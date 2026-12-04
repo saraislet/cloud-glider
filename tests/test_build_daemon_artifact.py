@@ -29,6 +29,11 @@ class BuildDaemonArtifactTests(unittest.TestCase):
             with tarfile.open(first, "r:gz") as archive:
                 names = archive.getnames()
                 self.assertIn("bin/cloud-glider", names)
+                self.assertIn('bin/cloud-glider-go', names)
+                self.assertEqual(archive.getmember('bin/cloud-glider-go').mode, 0o755)
+                native=archive.extractfile('bin/cloud-glider-go').read()
+                self.assertEqual(native[:4], b'\x7fELF')
+                self.assertEqual(int.from_bytes(native[18:20],'little'),183)
                 self.assertIn("cloud_glider/daemon.py", names)
                 self.assertIn("cloud_glider/aws_sdk.py", names)
                 self.assertIn("cloud_glider/timing.py", names)

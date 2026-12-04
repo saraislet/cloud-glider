@@ -73,6 +73,15 @@ def main():
     assert subprocess.run(['systemctl', 'is-active', '--quiet', 'cloud-glider']).returncode != 0
     assert subprocess.run(['systemctl', 'is-enabled', '--quiet', 'cloud-glider']).returncode != 0
     verify_runtime()
+    native = '/opt/cloud-glider/bin/cloud-glider-go'
+    native_contract = subprocess.check_output([native, '--contract-smoke'], text=True).strip()
+    assert native_contract == 'GO_EC2_FAMILY_CONTRACT_PASS', 'native Go contract failed'
+    native_build = json.loads(subprocess.check_output([native, '--build-info'], text=True))
+    assert native_build['goos'] == 'linux' and native_build['goarch'] == 'arm64', 'wrong Go target'
+    assert native_build['source_commit'] == manifest['source_commit'], 'Go binary source differs'
+    # Keep the WaitCondition callback bounded; full module/settings provenance is
+    # retained with the build receipt and available from the binary's build-info.
+    native_build = {key:native_build[key] for key in ('source_commit','go_version','goos','goarch')}
     verify_lifecycle_contract()
     ec2_result = verify_ec2_contract()
     from cloud_glider.boot_profile import collect as profile_boot
@@ -99,7 +108,7 @@ def main():
     free = disk.f_bavail * disk.f_frsize
     assert free >= 384 * 1024**2, 'less than 384 MiB free after boot'
     print(json.dumps({'result': 'CLOUD_GLIDER_AMI_SMOKE_PASS', 'free_bytes': free,
-                      'daemon_sha256': manifest['daemon_sha256'], 'python': platform.python_version(), 'ec2_contract': ec2_result, 'boot_profile_contract': boot_contract, 'boot_units': collect()}))
+                      'daemon_sha256': manifest['daemon_sha256'], 'python': platform.python_version(), 'ec2_contract': ec2_result, 'go_contract':native_contract, 'go_build':native_build, 'runtime_language':'go', 'boot_profile_contract': boot_contract, 'boot_units': collect()}))
 
 
 if __name__ == '__main__':

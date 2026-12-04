@@ -1,0 +1,47 @@
+# Native Go family runtime
+
+Decision [0032](decisions/0032-native-go-family-daemon.md) defines the runtime scope.
+The systemd service executes `/opt/cloud-glider/bin/cloud-glider-go`. It accepts
+the existing `--config` and read-only `--timing-smoke` interfaces for schema-3
+inherited EC2 families. Legacy configurations require their existing Python image;
+there is no automatic language fallback inside this release.
+
+Use Go **1.26.0** and the committed `daemon-go/go.mod` / `go.sum`. For a local
+toolchain outside PATH, set `GLIDER_GO=/absolute/path/to/go`. Populate the dedicated
+module cache once with `GOMODCACHE=$PWD/.artifacts/go/module-cache go -C daemon-go
+mod download all`; normal artifact builds then require no dependency network.
+
+```sh
+GOCACHE=$PWD/.artifacts/go/build-cache \
+GOMODCACHE=$PWD/.artifacts/go/module-cache go -C daemon-go test -race ./...
+GOCACHE=$PWD/.artifacts/go/build-cache \
+GOMODCACHE=$PWD/.artifacts/go/module-cache go -C daemon-go vet ./...
+python3 scripts/build_daemon_artifact.py --output .artifacts/ami/daemon.tar.gz
+```
+
+The artifact builder cross-builds a static Linux ARM64 executable with CGO disabled,
+GOARM64=v8.0, trimmed paths and stripped symbols. Build metadata embeds the source
+commit and pins toolchain/modules; the binary receipt records hashes, size and
+settings. Cross-compilation is build evidence, not native execution evidence.
+Commit and review source before the release build; use the standard AMI/release
+runbooks and preserve the exact private receipts.
+
+`cloud-glider-go --contract-smoke` is strictly local: no metadata, credentials or
+AWS requests. `--build-info` prints source, target, toolchain/module identity.
+Guest smoke executes these natively and checks the image's source commit. The
+normal lifecycle cannot run without validated EC2 identity and inherited pins.
+
+Keep Python installed for cloud-init, both image-verification contexts and bounded
+boot diagnostics. The legacy source and SDK remain packaged for those helpers and
+offline compatibility checks; production lifecycle operations use Go. Restoring a
+Python release is a coordinated promotion of its verified image/artifact/pins while
+idle, not an edit of the running service or live cycle.
+
+Go timing streams retain schema 2 and include `runtime_language=go`. Startup phases
+are `entrypoint_started`, `sdk_initialization` and `configuration_load`; the last
+includes initial configuration/IMDS/self lookup through full config validation.
+This interval overlaps SDK construction and must not be added to it. Python's
+runtime import phases remain available only for historical Python comparisons.
+The exporter uses separate bounded request contexts and background boot-profile
+work. Receipt validation checks both verification contexts, producer sequences,
+correlation, drop/error counters and canonical digest before timings are accepted.

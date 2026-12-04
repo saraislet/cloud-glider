@@ -1,5 +1,11 @@
 # Build the current-contract minimal AMI
 
+The current branch builds the [native Go family runtime](go-daemon.md), with
+pinned Go 1.26.0 and modular SDK dependencies. Set `GLIDER_GO` when Go is outside
+PATH. The artifact builder retains a native binary provenance receipt under
+`.artifacts/go/`; guest smoke must execute its contract and confirm Linux ARM64
+and the exact source commit. Python remains for verification and diagnostics.
+
 Build from a clean committed reconciliation branch. The versioned source includes
 the reviewed boot/EFI fixes from the existing AMI build checkout and the local
 Packer plugin patches; no changes are made to that checkout. Use the dedicated

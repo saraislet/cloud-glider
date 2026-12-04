@@ -45,6 +45,8 @@ python3 -m venv /opt/cloud-glider/venv
 /opt/cloud-glider/venv/bin/pip install --disable-pip-version-check -r /opt/cloud-glider/requirements.txt
 /opt/cloud-glider/venv/bin/pip check
 /opt/cloud-glider/venv/bin/python -c "import boto3, botocore"
+test -x /opt/cloud-glider/bin/cloud-glider-go
+/opt/cloud-glider/bin/cloud-glider-go --contract-smoke
 install -m 0644 cloud-glider.service /etc/systemd/system/cloud-glider.service
 install -m 0755 verify_image.py /usr/local/lib/cloud-glider/verify_image.py
 install -m 0644 /opt/cloud-glider/cloud_glider/timing_export.py /usr/local/lib/cloud-glider/timing_export.py
@@ -63,6 +65,7 @@ with tarfile.open('/opt/cloud-glider/daemon.tar.gz') as archive:
     paths += ['opt/cloud-glider/'+member.name for member in archive.getmembers()]
 manifest={'schema_version':1,'daemon_sha256':os.environ['DAEMON_SHA256'].lower(),
  'source_commit':os.environ['SOURCE_COMMIT'],
+ 'runtime_language':'go',
  'files':{p:hashlib.sha256(Path('/'+p).read_bytes()).hexdigest() for p in paths}}
 Path('/etc/cloud-glider/image.json').write_text(json.dumps(manifest,indent=2)+'\n')
 Path('/etc/cloud-glider/packages.txt').write_bytes(subprocess.check_output(['dpkg-query','-W']))
