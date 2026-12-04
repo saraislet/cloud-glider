@@ -236,3 +236,24 @@ incremental broad-grant removal remain later migration stages.
 
 Private deployment and validation receipts are under
 `.artifacts/identity-split/`; preserve them with the historical operational inputs.
+
+## Retained physical-termination recovery grant
+
+Anna Sarai approved retaining `ObservedTerminationReceiptRecovery` on the existing
+`cloud-glider-sandbox-operator-state-recovery` role after cycle 34 recovery.
+Keep [the scoped supplement](../iam/state-recovery-observed-terminations.json)
+alongside its generated `GliderStateRecovery` inline policy. Its existing grant
+covers only `GEN#r00000000` and `GEN#r000000000` and the named receipt/identity
+attributes, plus a condition check on the provisioning-lock key. It does not
+grant general generation writes or any EC2 or IAM mutation. Other node keys need
+separate operator review; this grant is not an automatic recovery mechanism.
+
+Use `glider-recover` to record termination evidence only after matching a retained
+physical EC2 `terminated` observation to exact cycle inventory and launch pins.
+Retain the original evidence, compare the full inventory and lifecycle snapshots
+in the transaction, require closed launch gates and no provisioning marker, and
+write a recovery audit entry. Neither absence nor an accepted termination request
+is enough. Resume the supported cleanup controller afterward; do not reset the
+cycle or delete its inventory manually. The supplement remains installed for
+future inspected recovery as explicitly requested; it is not removed after a
+successful release.

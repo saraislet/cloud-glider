@@ -1,0 +1,54 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RecordCycle34ObservedTerminations",
+      "Effect": "Allow",
+      "Action": "dynamodb:UpdateItem",
+      "Resource": "arn:aws:dynamodb:us-west-2:482268323955:table/cloud-glider-sandbox-generations",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "dynamodb:LeadingKeys": [
+            "GEN#r00000000",
+            "GEN#r000000000"
+          ],
+          "dynamodb:Attributes": [
+            "PK",
+            "SK",
+            "request_id",
+            "instance_id",
+            "client_token",
+            "launch_template_id",
+            "launch_template_version",
+            "termination_confirmed",
+            "termination_observed_at",
+            "termination_evidence_sha256"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false",
+          "dynamodb:Attributes": "false"
+        },
+        "StringEqualsIfExists": {
+          "dynamodb:ReturnValues": "NONE"
+        }
+      }
+    },
+    {
+      "Sid": "FenceCycle34ProvisioningMarker",
+      "Effect": "Allow",
+      "Action": "dynamodb:ConditionCheckItem",
+      "Resource": "arn:aws:dynamodb:us-west-2:482268323955:table/cloud-glider-sandbox-state",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "dynamodb:LeadingKeys": [
+            "LOCK"
+          ]
+        },
+        "Null": {
+          "dynamodb:LeadingKeys": "false"
+        }
+      }
+    }
+  ]
+}
