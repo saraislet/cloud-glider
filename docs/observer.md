@@ -7,14 +7,65 @@ were recovered from the original Codex workstream's build commands. The local
 adaptation is under `observer/static`; no hosted deployment was changed.
 The original CSS typo corrected before hosting is also corrected locally.
 
+## Start the observer
+
+Run these commands from the root of your `cloud-glider` checkout. There is no
+separate launcher script; the entry point is the `observer.server` Python module.
+
+Create the environment once for that checkout:
+
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r observer/requirements.txt
-.venv/bin/python -m observer.server --profile default --region us-west-2
 ```
 
-Open http://127.0.0.1:8000. Ctrl-C stops both serving and collection. No agent,
-bootstrap, lifecycle, EC2, IAM, or CloudFormation mutation API is used. Credentials
+Use the existing read-only `glider-observe` role profile described in
+[operator-identities.md](operator-identities.md). Refresh its source SSO session
+when needed, verify the caller, and start the server:
+
+```sh
+aws sso login --profile glider-access
+aws sts get-caller-identity --profile glider-observe
+.venv/bin/python -m observer.server --profile glider-observe --region us-west-2
+```
+
+Leave that terminal running. Open <http://127.0.0.1:8000> and click **Start
+observer** to enable AWS reads. Starting the server alone leaves collection
+stopped. Starting collection does not enable propagation or launch generations.
+
+In another terminal, check collection status:
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:8000/api/status
+```
+
+After the first successful read pass, expect `collection_active: true`,
+`state: "connected"`, and no error. Check each table's collection mode and any
+warnings; a connected server may still be using snapshot fallback.
+If AWS reports an expired SSO session, refresh `glider-access` and retry
+collection. An access-denied error requires reviewing the selected role's
+permissions; signing in again does not grant missing permissions.
+
+For terminal-only use, start or pause collection on an already-running server:
+
+```sh
+curl --fail --silent --show-error -X POST \
+  -H 'Origin: http://127.0.0.1:8000' -H 'Content-Length: 0' \
+  http://127.0.0.1:8000/api/observer/start
+curl --fail --silent --show-error -X POST \
+  -H 'Origin: http://127.0.0.1:8000' -H 'Content-Length: 0' \
+  http://127.0.0.1:8000/api/observer/stop
+```
+
+Click **Stop observer** to pause reads while keeping the UI available. Press
+**Ctrl-C** in the server terminal to stop both serving and collection. Before
+starting another server, check the status URL: if it responds, an observer is
+already using port 8000. Stop that process before restarting. Restart from the
+same checkout to reuse `.observer/events.sqlite3`, or pass `--database` with the
+path to the recording you intend to reuse. Only one collector may use a recording
+at a time.
+
+No agent, bootstrap, lifecycle, EC2, IAM, or CloudFormation mutation API is used. Credentials
 stay in Boto3's existing profile provider chain. No credentials are stored in
 SQLite or supplied to the browser. Only loopback is bound; Host and Origin are
 checked. Use the standard port 8000. This is a local tool for a trusted computer,
