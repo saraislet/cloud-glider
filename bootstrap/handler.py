@@ -600,7 +600,7 @@ def recorded_instance(ec2, instance_id, record, control, request_id):
         require(record.get('termination_confirmed') == {'BOOL': True}
                 and bool(record.get('termination_observed_at', {}).get('S'))
                 and re.fullmatch('[a-f0-9]{64}', record.get('termination_evidence_sha256', {}).get('S', '')),
-                'Recorded EC2 deletion is ambiguous')
+                f'Recorded EC2 deletion is ambiguous for {instance_id}: missing durable termination receipt')
         return None
     require(len(exact) == 1 and exact[0]['InstanceId'] == instance_id, 'Recorded EC2 deletion is ambiguous')
     tags = {t['Key']: t['Value'] for t in exact[0].get('Tags', [])}
@@ -611,6 +611,29 @@ def recorded_instance(ec2, instance_id, record, control, request_id):
             and tags.get('aws:ec2launchtemplate:version') == control['launch_template_version']['S']
             and record.get('client_token') == {'S': exact[0].get('ClientToken', '')}, 'Exact EC2 ownership changed')
     return exact[0]
+
+
+def record_cleanup_termination(ddb, env, request_id, record, instance):
+    """Persist verified physical termination before EC2 forgets the instance."""
+    require(instance['State']['Name'] == 'terminated', 'Termination is not confirmed')
+    if (record.get('termination_confirmed') == {'BOOL': True}
+            and bool(record.get('termination_observed_at', {}).get('S'))
+            and re.fullmatch('[a-f0-9]{64}', record.get('termination_evidence_sha256', {}).get('S', ''))):
+        return
+    request = cleanup_guard(ddb, env['STATE_TABLE'], request_id)
+    proof = json.dumps(instance, sort_keys=True, default=str, separators=(',', ':'))
+    updated = {**record, 'termination_confirmed': {'BOOL': True},
+        'termination_observed_at': {'S': datetime.now(timezone.utc).isoformat()},
+        'termination_evidence_sha256': {'S': hashlib.sha256(proof.encode()).hexdigest()}}
+    # Put with an exact precondition uses the existing inventory permissions and
+    # cannot recreate deleted inventory or overwrite concurrent daemon evidence.
+    ddb.transact_write_items(TransactItems=[
+        {'ConditionCheck': {'TableName': env['STATE_TABLE'], 'Key': key('BOOTSTRAP', 'REQUEST'),
+            **exact_condition(request)}},
+        {'ConditionCheck': {'TableName': env['STATE_TABLE'], 'Key': key('LOCK', 'PROVISIONING'),
+            'ConditionExpression': 'attribute_not_exists(PK)'}},
+        {'Put': {'TableName': env['GENERATION_TABLE'], 'Item': updated, **exact_condition(record)}}])
+    record.update(updated)  # The second exact read may already find EC2 absence.
 
 
 def verify_residuals(ec2, env, volume_ids):
@@ -785,6 +808,8 @@ def cleanup_step(event_request, ddb, ec2, env):
             require(re.fullmatch('i-[0-9a-f]{17}', instance_id), 'Invalid EC2 inventory')
             exact = recorded_instance(ec2, instance_id, resources.get(instance_id), control, request_id)
             if exact:
+                if exact['State']['Name'] == 'terminated':
+                    record_cleanup_termination(ddb, env, request_id, resources[instance_id], exact)
                 volumes.update(m['Ebs']['VolumeId'] for m in exact.get('BlockDeviceMappings', []) if 'Ebs' in m)
         cleanup_update(ddb, table, request_id, {
             'cleanup_status': {'S': 'DELETING' if direct_ids else 'VERIFYING'},
@@ -794,7 +819,9 @@ def cleanup_step(event_request, ddb, ec2, env):
         for instance_id in sorted(direct_ids):
             cleanup_guard(ddb, table, request_id)
             exact = recorded_instance(ec2, instance_id, resources.get(instance_id), control, request_id)
-            if exact is not None and exact['State']['Name'] != 'terminated':
+            if exact is not None and exact['State']['Name'] == 'terminated':
+                record_cleanup_termination(ddb, env, request_id, resources[instance_id], exact)
+            elif exact is not None:
                 direct_pending = True
                 if exact['State']['Name'] != 'shutting-down':
                     cleanup_guard(ddb, table, request_id)

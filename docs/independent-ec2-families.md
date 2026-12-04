@@ -251,6 +251,21 @@ count as absence. Historical cycles without receipts require an explicit operato
 recovery using retained physical-termination evidence before normal cleanup can
 continue. STOP alone preserves running instances; CLEANUP terminates them.
 
+Terminal leaves also observe their parent's termination and save that same
+receipt, even though they never enter the nonterminal retirement path. They keep
+publishing readiness and remain running; once the receipt is durable, they stop
+polling the parent. Receipt write failures remain retryable and never authorize a
+launch, handoff, or termination. The cleanup controller independently saves exact
+physical termination observations before other cleanup work, including for the
+retained leaves it terminates. This closes the evidence gap if later alarm or
+residual checks fail and EC2 subsequently forgets the terminated instance.
+
+These fixes require a coordinated deployment: update the bootstrap Lambda, and
+build/smoke/release an AMI containing the changed family daemon through
+[the AMI release runbook](ami-build.md). Merging source does not update existing
+instances. Historical cycles already missing termination evidence still require
+inspected recovery; the absence safety check remains in place.
+
 The operator submission-reconciliation supplement in
 `iam/operator-family-cleanup-reconciliation.json` is restricted to generation
 keys and submission receipt attributes. It does not permit termination receipts,
