@@ -112,7 +112,7 @@ rsync -aHAX "$root/boot/" /var/tmp/cloud-glider-boot-backup/
 mapfile -t boot_packages < <(chroot "$root" dpkg-query -W -f='${binary:Package} ${db:Status-Abbrev}\n' |
   awk '$2 == "ii" && ($1 == "shim-signed" || $1 == "grub-efi-arm64-signed" || $1 == "grub2-common" || $1 == "grub-common") {print $1}')
 if [ "${#boot_packages[@]}" -gt 0 ]; then
-  chroot "$root" env DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 apt-get remove -y "${boot_packages[@]}"
+  chroot "$root" env DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 apt-get remove -y --allow-remove-essential "${boot_packages[@]}"
 fi
 mapfile -t python_packages < <(chroot "$root" dpkg-query -W -f='${binary:Package} ${db:Status-Abbrev}\n' |
   awk '$2 == "ii" && ($1 ~ /^python/ || $1 ~ /^libpython/) {print $1}')

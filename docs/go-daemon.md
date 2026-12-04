@@ -39,7 +39,10 @@ accepts versioned JSON user data, verifies the image before starting the daemon,
 and records both user-data and service-pre verification contexts. Native diagnostics
 report cloud-init stages as not applicable, not zero-duration observations. Restoring
 a Python release requires coordinated promotion of its matching source, templates,
-image, artifact and pins while idle; an AMI-only rollback is insufficient.
+image, artifact and pins while idle; an AMI-only rollback is insufficient. Ubuntu GRUB management packages, including
+packages marked essential by apt, are removed after generating and preserving the
+EFI boot files. Kernel or bootloader maintenance requires rebuilding the image;
+the isolated cold guest smoke validates the preserved boot path before release.
 
 Go timing streams retain schema 2 and include `runtime_language=go`. Startup phases
 are `entrypoint_started`, `sdk_initialization` and `configuration_load`; the last
