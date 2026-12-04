@@ -58,6 +58,16 @@ Holds, shared infrastructure, artifacts, and audit/log storage remain; some cost
 3. Submitted bootstrap retries verify the exact stack and restore inventory before clearing a matching marker. If `LOCK/PROVISIONING` remains, confirm the submission outcome and that its process has finished before conditionally clearing it. Age or one empty listing is insufficient.
 4. Request cleanup again to resume it, or use the recovery helper below. Start during cleanup is rejected, not queued.
 
+For direct EC2 cycles, cleanup saves a cycle-fenced termination receipt whenever
+it verifies an exact recorded instance in `terminated` state. It writes the receipt
+before alarm cleanup or residual checks so a later retry still has proof after EC2
+stops returning that instance. An accepted termination request or `shutting-down`
+state is not physical termination proof. An absent instance with no receipt still
+requires inspected recovery using previously retained termination evidence; do not
+invent a receipt from absence or from a CloudTrail termination request alone.
+Use the supported cleanup switch instead of terminating retained leaves in the
+EC2 console: console termination bypasses the controller's evidence collection.
+
 Do not replace the lifecycle item, reuse request numbers, reset CURRENT manually,
 or bypass checks with direct EC2 termination or force deletion. For an incident,
 use the approved emergency-hold path; cleanup never clears a hold.

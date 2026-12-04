@@ -107,6 +107,37 @@ class FamilyDaemonTests(unittest.TestCase):
                 monitor.close.assert_called_once()
 
 
+    def leaf(self):
+        cfg = family_config(node_path="r00", generation="000002", predecessor_instance_id="i-parent")
+        gateway = Mock()
+        gateway.read_node.return_value = {"owner": cfg.instance_id, "status": "LEAF"}
+        return FamilyDaemon(cfg, gateway, clock=lambda: 100, monitor=FixedMonitor())
+
+    def test_leaf_retries_parent_termination_until_receipt_is_durable(self):
+        agent = self.leaf()
+        agent.gateway.parent_terminated.side_effect = [False, TransientFailure("receipt write failed"), True]
+        self.assertEqual(agent.cycle(), "LEAF")
+        self.assertFalse(agent.leaf_parent_settled)
+        with self.assertRaises(TransientFailure):
+            agent.cycle()
+        self.assertFalse(agent.leaf_parent_settled)
+        self.assertEqual(agent.cycle(), "LEAF")
+        self.assertTrue(agent.leaf_parent_settled)
+        # No new EC2 lookup after the durable proof: EC2 may forget the parent.
+        self.assertEqual(agent.cycle(), "LEAF")
+        self.assertEqual(agent.gateway.parent_terminated.call_count, 3)
+        agent.gateway.launch_child.assert_not_called()
+        agent.gateway.retire_self.assert_not_called()
+
+    def test_stopped_or_candidate_leaf_does_not_observe_or_retire_parent(self):
+        for stopped in (True, False):
+            agent = self.leaf()
+            agent.monitor.stopped = stopped
+            agent.gateway.read_node.return_value = {"owner": "other"}
+            self.assertEqual(agent.cycle(), "STOPPED" if stopped else "CANDIDATE")
+            agent.gateway.parent_terminated.assert_not_called()
+            agent.gateway.retire_self.assert_not_called()
+
     def test_candidate_readiness_needs_no_launch_or_dry_run(self):
         world = World()
         for now in (100, 106, 112):

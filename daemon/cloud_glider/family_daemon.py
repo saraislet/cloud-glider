@@ -86,6 +86,7 @@ class FamilyDaemon:
         self.children = child_paths(config.node_path, self.settings)
         self.last_ready = 0
         self.propagation_recorded = False
+        self.leaf_parent_settled = False
         self.configuration_identity = digest(asdict(config))
         self.wait_started = None
         self.stop_file = None
@@ -132,6 +133,10 @@ class FamilyDaemon:
         if not self.children:
             if node.get("status") != "LEAF":
                 self.gateway.mark_leaf()
+            # Leaves never enter the retirement path below, but still own the
+            # obligation to retain their parent's physical termination proof.
+            if not self.leaf_parent_settled:
+                self.leaf_parent_settled = self.gateway.parent_terminated()
             return "LEAF"  # Keep terminal leaves until explicit operator cleanup.
         # Live continuation needs one launch ahead of a preserved predecessor.
         # In single mode its grandparent must be gone before extending again.
