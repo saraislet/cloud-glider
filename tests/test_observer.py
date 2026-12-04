@@ -22,7 +22,7 @@ class ObserverTests(unittest.TestCase):
     def test_paused_collector_makes_no_aws_calls(self):
         o=Observer.__new__(Observer)
         o.stop=threading.Event();o.active=threading.Event();o.collection_lock=threading.RLock()
-        o.status={'state':'paused'};o.shards={};o.tables=['table'];o.ddb=Mock();o.poll=Mock();o.scan=Mock();o.reconcile_instances=Mock()
+        o.status={'state':'paused'};o.store=self.store;o.region='r';o.shards={};o.tables=['table'];o.ddb=Mock();o.poll=Mock();o.scan=Mock();o.reconcile_instances=Mock()
         thread=threading.Thread(target=o.run);thread.start()
         try:
             self.assertFalse(o.set_active(False)['collection_active'])
