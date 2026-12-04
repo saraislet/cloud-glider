@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -183,6 +182,7 @@ type Exporter struct {
 	group, stream, producer                             string
 	identity                                            M
 	mu                                                  sync.Mutex
+	BootProfile                                         bool
 	queue                                               chan queued
 	milestones                                          chan M
 	bytes, accepted, dropped, uploaded, errors, retries int
@@ -193,7 +193,7 @@ type Exporter struct {
 }
 
 func NewExporter(c Caller, group, stream string, identity M) *Exporter {
-	return &Exporter{caller: c, group: group, stream: stream, producer: randomID(), identity: clone(identity), queue: make(chan queued, 2048), milestones: make(chan M, 16), digest: sha256.New(), seal: make(chan struct{}), done: make(chan struct{})}
+	return &Exporter{BootProfile: true, caller: c, group: group, stream: stream, producer: randomID(), identity: clone(identity), queue: make(chan queued, 2048), milestones: make(chan M, 16), digest: sha256.New(), seal: make(chan struct{}), done: make(chan struct{})}
 }
 func (e *Exporter) Milestone(r M) {
 	select {
@@ -327,23 +327,8 @@ func (e *Exporter) Close(timeout time.Duration) bool {
 	}
 }
 func (e *Exporter) profile(snapshot int) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	script := "import sys,json;sys.path.insert(0,'/opt/cloud-glider');from cloud_glider.boot_profile import collect;print(json.dumps(collect(int(sys.argv[1]))))"
-	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-c", script, strconv.Itoa(snapshot))
-	b, err := cmd.Output()
-	if err != nil || len(b) > 131072 {
-		e.Enqueue(M{"event": "boot_profile", "phase": "boot_profile_collection", "snapshot": snapshot, "outcome": "UNAVAILABLE"}, true)
-		return
-	}
-	// Decode through an object to retain number kinds used by Python's canonical JSON.
-	m, err := decode(append(append([]byte(`{"records":`), b...), '}'))
-	if err != nil {
-		e.Drop()
-		return
-	}
-	for _, r := range list(m["records"]) {
-		e.Enqueue(obj(r), true)
+	for _, r := range CollectBootProfile(snapshot) {
+		e.Enqueue(r, true)
 	}
 }
 func (e *Exporter) run() {
@@ -361,7 +346,7 @@ func (e *Exporter) run() {
 		e.mu.Lock()
 		sealed := e.sealed
 		e.mu.Unlock()
-		if !sealed && snapshot < 2 && !time.Now().Before(due) {
+		if e.BootProfile && !sealed && snapshot < 2 && !time.Now().Before(due) {
 			e.profile(snapshot)
 			snapshot++
 			due = time.Now().Add(5 * time.Second)

@@ -123,7 +123,7 @@ class SmokeSignalTests(unittest.TestCase):
     def test_native_contract_is_required_when_smoke_declares_go(self):
         result={'result':'CLOUD_GLIDER_AMI_SMOKE_PASS','daemon_sha256':'digest',
                 'ec2_contract':'EC2_BAKED_CONTRACT_PASS','free_bytes':500*1024*1024,
-                'runtime_language':'go','go_contract':'GO_EC2_FAMILY_CONTRACT_PASS',
+                'runtime_language':'go','bootstrap_runtime':'go-native-v1','python_present':False,'cloud_init_present':False,'go_contract':'GO_EC2_FAMILY_CONTRACT_PASS',
                 'go_build':{'goos':'linux','goarch':'arm64','go_version':'go1.26.0','source_commit':'source'}}
         self.assertEqual(smoke_result(json.dumps(result),'digest'),result)
         for broken in ({'go_contract':'wrong'},{'go_build':{'goos':'darwin','goarch':'arm64','go_version':'go1.26.0'}},{'go_build':None}):

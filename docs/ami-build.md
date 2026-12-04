@@ -4,7 +4,7 @@ The current branch builds the [native Go family runtime](go-daemon.md), with
 pinned Go 1.26.0 and modular SDK dependencies. Set `GLIDER_GO` when Go is outside
 PATH. The artifact builder retains a native binary provenance receipt under
 `.artifacts/go/`; guest smoke must execute its contract and confirm Linux ARM64
-and the exact source commit. Python remains for verification and diagnostics.
+and the exact source commit. The target image uses native Go bootstrap and verification; Python and cloud-init are removed.
 
 Build from a clean committed reconciliation branch. The versioned source includes
 the reviewed boot/EFI fixes from the existing AMI build checkout and the local
@@ -19,8 +19,8 @@ path. Install/verify the local patched plugin using
 Then run Packer init, validate and build with cleanup on error. Preserve build
 logs, the Packer manifest and the exact inputs with the release evidence.
 
-The candidate contains the current request/table lifecycle daemon, pinned SDK
-packages in its venv, integrity manifest, verifier and disabled systemd service.
+The candidate contains the native daemon and bootstrap binaries, integrity manifest,
+native network configuration and disabled daemon service.
 It is private, ARM64, UEFI, IMDSv2, encrypted and has a 2 GiB gp3 root. It contains
 no AWS CLI, credentials or generation state. Review metadata with
 `scripts/validate_baked_ami.py`; this is validation, not approval to propagate.
@@ -29,8 +29,8 @@ Deploy `cfn/ami-smoke-test.yaml` using the exact candidate ID and archive digest
 through the operator CloudFormation path. It launches one t4g.micro with no
 instance profile or propagation configuration. Inspect console output for the
 smoke PASS and absence of FAIL; stack creation alone is insufficient. The helper
-checks integrity, pinned SDK versions, current request/table/delivery contract,
-disabled daemon, empty state and at least 384 MiB free space. Successful tests
+checks integrity, native build provenance and contracts, absence of Python and cloud-init,
+network services, disabled daemon, empty state and at least 384 MiB free space. Successful tests
 shut down the instance. Collect evidence and delete the smoke stack through
 CloudFormation to end storage charges. Preserve the AMI and its root snapshot.
 

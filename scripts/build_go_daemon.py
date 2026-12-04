@@ -10,7 +10,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
-def build(output: Path, *, go: str | None = None) -> dict:
+def build(output: Path, *, go: str | None = None, command: str = 'cloud-glider') -> dict:
+    if command not in ('cloud-glider','cloud-glider-boot'):
+        raise ValueError('Unsupported native executable')
     executable = go or os.environ.get('GLIDER_GO') or shutil.which('go')
     if not executable:
         raise RuntimeError('Go 1.26.0 is required; set GLIDER_GO to its executable')
@@ -49,7 +51,7 @@ def build(output: Path, *, go: str | None = None) -> dict:
         raise RuntimeError('Dependency manifests changed; review and commit them before building a release')
     subprocess.run([executable,'build','-trimpath','-buildvcs=false',
                     '-ldflags=-s -w -X main.sourceCommit='+source,
-                    '-o',str(output),'./cmd/cloud-glider'],cwd=ROOT/'daemon-go',env=env,check=True)
+                    '-o',str(output),'./cmd/'+command],cwd=ROOT/'daemon-go',env=env,check=True)
     info = subprocess.check_output([executable,'version','-m',str(output)],text=True)
     receipt = dict(source_commit=source, toolchain=version,module_verification=verified.stdout.strip(),
                    toolchain_executable_sha256=hashlib.sha256(Path(executable).read_bytes()).hexdigest(),

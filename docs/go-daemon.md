@@ -21,7 +21,7 @@ GOMODCACHE=$PWD/.artifacts/go/module-cache go -C daemon-go vet ./...
 python3 scripts/build_daemon_artifact.py --output .artifacts/ami/daemon.tar.gz
 ```
 
-The artifact builder cross-builds a static Linux ARM64 executable with CGO disabled,
+The artifact builder cross-builds two static Linux ARM64 executables with CGO disabled,
 GOARM64=v8.0, trimmed paths and stripped symbols. Build metadata embeds the source
 commit and pins toolchain/modules; the binary receipt records hashes, size and
 settings. Cross-compilation is build evidence, not native execution evidence.
@@ -33,11 +33,13 @@ AWS requests. `--build-info` prints source, target, toolchain/module identity.
 Guest smoke executes these natively and checks the image's source commit. The
 normal lifecycle cannot run without validated EC2 identity and inherited pins.
 
-Keep Python installed for cloud-init, both image-verification contexts and bounded
-boot diagnostics. The legacy source and SDK remain packaged for those helpers and
-offline compatibility checks; production lifecycle operations use Go. Restoring a
-Python release is a coordinated promotion of its verified image/artifact/pins while
-idle, not an edit of the running service or live cycle.
+The image uses a native Go bootstrap and verifier, systemd-networkd and systemd-resolved.
+It removes Python, boto3, cloud-init and netplan from the target image. The bootstrap
+accepts versioned JSON user data, verifies the image before starting the daemon,
+and records both user-data and service-pre verification contexts. Native diagnostics
+report cloud-init stages as not applicable, not zero-duration observations. Restoring
+a Python release requires coordinated promotion of its matching source, templates,
+image, artifact and pins while idle; an AMI-only rollback is insufficient.
 
 Go timing streams retain schema 2 and include `runtime_language=go`. Startup phases
 are `entrypoint_started`, `sdk_initialization` and `configuration_load`; the last

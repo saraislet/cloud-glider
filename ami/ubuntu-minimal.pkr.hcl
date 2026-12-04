@@ -149,7 +149,11 @@ build {
     script          = "${path.root}/files/install.sh"
   }
   provisioner "shell" {
-    inline = ["sudo bash /tmp/glider-image/small-root.sh"]
+    environment_vars = [
+      "DAEMON_SHA256=${var.daemon_sha256}", "SOURCE_COMMIT=${var.source_commit}"
+    ]
+    execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} bash {{ .Path }}"
+    script = "${path.root}/files/small-root.sh"
   }
   post-processor "manifest" {
     output     = ".artifacts/ami/ami-build-manifest.json"

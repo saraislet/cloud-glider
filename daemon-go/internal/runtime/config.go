@@ -113,23 +113,7 @@ func (c *Config) UserData() string {
 		delete(raw, k)
 	}
 	raw["propagation_backend"] = "ec2"
-	script := `#cloud-boothook
-#!/bin/bash
-set -euo pipefail
-CLOUD_GLIDER_USER_DATA_UPTIME=
-{ read -r CLOUD_GLIDER_USER_DATA_UPTIME _ </proc/uptime; } 2>/dev/null || true
-export CLOUD_GLIDER_USER_DATA_UPTIME
-if [ "$BASH_VERSINFO" -ge 5 ]; then export CLOUD_GLIDER_USER_DATA_EPOCH=$EPOCHREALTIME; fi
-test "$(uname -m)" = aarch64
-install -d -m 0750 /etc/cloud-glider /var/lib/cloud-glider
-cat >/etc/cloud-glider/bootstrap.json.pending <<'JSON'
-` + string(canonical(raw)) + `
-JSON
-chmod 0640 /etc/cloud-glider/bootstrap.json.pending
-mv /etc/cloud-glider/bootstrap.json.pending /etc/cloud-glider/bootstrap.json
-/usr/bin/python3 /usr/local/lib/cloud-glider/verify_image.py --config /etc/cloud-glider/bootstrap.json --context user_data
-systemctl start --no-block cloud-glider.service
-`
+	script := string(canonical(M{"schema_version": "go-bootstrap-v1", "config": raw})) + "\n"
 	require(len(script) <= 16384, "INHERITED_CONFIG_INVALID", "user data exceeds EC2 limit")
 	return script
 }

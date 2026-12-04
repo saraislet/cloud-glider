@@ -34,33 +34,20 @@ class BuildDaemonArtifactTests(unittest.TestCase):
             self.assertEqual(first_result["sha256"], second_result["sha256"])
             with tarfile.open(first, "r:gz") as archive:
                 names = archive.getnames()
-                self.assertIn("bin/cloud-glider", names)
-                self.assertIn('bin/cloud-glider-go', names)
-                self.assertEqual(archive.getmember('bin/cloud-glider-go').mode, 0o755)
-                native=archive.extractfile('bin/cloud-glider-go').read()
-                self.assertEqual(native[:4], b'\x7fELF')
-                self.assertEqual(int.from_bytes(native[18:20],'little'),183)
-                self.assertIn("cloud_glider/daemon.py", names)
-                self.assertIn("cloud_glider/aws_sdk.py", names)
-                self.assertIn("cloud_glider/timing.py", names)
-                self.assertNotIn("cloud_glider/aws_cli.py", names)
-                self.assertEqual(archive.extractfile("requirements.txt").read(),
-                                 (ROOT / "daemon/requirements.txt").read_bytes())
-                self.assertEqual(archive.getmember("bin/cloud-glider").mode, 0o755)
+                self.assertEqual(set(names),{'bin/cloud-glider-go','bin/cloud-glider-boot'})
+                for name in names:
+                    self.assertEqual(archive.getmember(name).mode,0o755)
+                    native=archive.extractfile(name).read()
+                    self.assertEqual(native[:4],b'\x7fELF')
+                    self.assertEqual(int.from_bytes(native[18:20],'little'),183)
 
-    @unittest.skipUnless(importlib.util.find_spec("boto3"), "requires daemon SDK dependencies")
-    def test_packaged_entrypoint_imports_timing_module(self):
+    def test_archive_contains_no_python_runtime_or_source(self):
         with tempfile.TemporaryDirectory() as directory:
-            artifact = Path(directory) / "daemon.tar.gz"
-            build_daemon_artifact.build(artifact)
+            artifact=Path(directory)/'daemon.tar.gz'
+            result=build_daemon_artifact.build(artifact)
             with tarfile.open(artifact) as archive:
-                archive.extractall(Path(directory) / "release", filter="data")
-            result = subprocess.run(
-                [sys.executable, str(Path(directory) / "release/bin/cloud-glider"), "--help"],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotIn('"phase": "runtime_imports"', result.stdout)
+                self.assertTrue(all(not name.endswith(('.py','.pyc')) and 'venv' not in name for name in archive.getnames()))
+            self.assertIn('boot_binary',result)
 
 
 if __name__ == "__main__":

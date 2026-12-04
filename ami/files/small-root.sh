@@ -88,8 +88,42 @@ grep -Fq "root=UUID=$(blkid -s UUID -o value "$fs")" "$root/boot/grub/grub.cfg" 
 # Builder access is not enabled on generation instances. A smoke-test stack can
 # explicitly enable SSM with its own test-only role.
 systemctl --root="$root" disable amazon-ssm-agent.service ssh.service ssh.socket
+# Keep concrete boot/network packages before removing Python-dependent tooling.
+for package in systemd systemd-sysv systemd-resolved systemd-timesyncd iproute2 ca-certificates bash coreutils; do
+  if chroot "$root" dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+    chroot "$root" apt-mark manual "$package"
+  fi
+done
+for kernel in "${kernels[@]}"; do
+  version=${kernel##*/vmlinuz-}
+  for package in "linux-image-$version" "linux-modules-$version"; do
+    if chroot "$root" dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+      chroot "$root" apt-mark manual "$package"
+    fi
+  done
+done
+printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
+chmod 0755 "$root/usr/sbin/policy-rc.d"
+mapfile -t python_packages < <(chroot "$root" dpkg-query -W -f='${binary:Package} ${db:Status-Abbrev}\n' |
+  awk '$2 == "ii" && ($1 ~ /^python/ || $1 ~ /^libpython/) {print $1}')
+chroot "$root" env DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 apt-get purge -y cloud-init netplan.io "${python_packages[@]}"
+chroot "$root" env DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 apt-get autoremove --purge -y
+rm -f "$root/usr/sbin/policy-rc.d"
+# Remove only residual interpreter/cache paths after dpkg has purged their owners.
+rm -rf "$root/usr/lib/python3" "$root/usr/lib/python3.12" "$root/usr/local/lib/python3.12"
+rm -f "$root/usr/bin/python" "$root/usr/bin/python3" "$root/usr/bin/python3.12"
+ln -sfn /run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
+systemctl --root="$root" enable systemd-networkd.service systemd-networkd-wait-online.service systemd-resolved.service cloud-glider-bootstrap.service
+systemctl --root="$root" disable apt-daily.timer apt-daily-upgrade.timer
 chroot "$root" dpkg-query -W > "$root/etc/cloud-glider/packages.txt"
-# Cloud-init recreates network configuration and instance-specific keys.
+chroot "$root" /opt/cloud-glider/bin/cloud-glider-boot --write-image-manifest --expected-sha256 "$DAEMON_SHA256" --source-commit "$SOURCE_COMMIT"
+chroot "$root" /opt/cloud-glider/bin/cloud-glider-boot --verify --expected-sha256 "$DAEMON_SHA256"
+for kernel in "${kernels[@]}"; do
+  version=${kernel##*/vmlinuz-}
+  test -s "$kernel" && test -d "$root/lib/modules/$version"
+done
+
+# Native systemd-networkd configuration replaces cloud-init/netplan.
 rm -f "$root/etc/netplan/50-cloud-init.yaml"
 install -d -m 0750 -o "$(id -u ubuntu)" -g "$(id -g ubuntu)" "$root/home/ubuntu"
 # New instances must receive fresh identities; no baked launch config or keys.
