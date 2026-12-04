@@ -16,6 +16,8 @@ from boto3.dynamodb.types import TypeDeserializer
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from observer.history import archived_summaries
+
 LOG = logging.getLogger(__name__)
 STATIC = Path(__file__).with_name('static')
 
@@ -172,6 +174,10 @@ class Store:
                 old = prior.get(e['instance_id'])
                 if old and old['state'] == 'TERMINATED':
                     e['state'] = 'TERMINATED'  # Exact instance identities never become live again.
+                if old and old.get('history_basis'):
+                    e['history_basis'] = 'Live observations following archived summary; earlier intermediate transitions unavailable'
+                    if old.get('created_at_basis'):
+                        e['created_at_basis'] = old['created_at_basis']
                 derived = ('timestamp','event_id','created_at','ready_at','terminated_at','history')
                 comparable = {k:v for k,v in e.items() if k not in derived}
                 if old and comparable == {k:v for k,v in old.items() if k not in derived} and all(e.get(k,old.get(k)) == old.get(k) for k in ('created_at','ready_at')):
@@ -198,6 +204,27 @@ class Store:
                     self.db.execute('UPDATE nodes SET data=? WHERE id=?',(json.dumps(e),identity))
             if checkpoint:
                 self.db.execute('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?)',checkpoint)
+    def recover_history(self, region):
+        """Restore archived summaries; never replace normal live observations."""
+        with self.lock, self.db:
+            archive = (json.loads(row[0]) for row in self.db.execute('SELECT data FROM raw_events'))
+            summaries = archived_summaries(archive, region, decode, project)
+            changed = 0
+            for node in summaries:
+                existing = self.db.execute('SELECT data FROM nodes WHERE id=?', (node['instance_id'],)).fetchone()
+                if existing:
+                    old = json.loads(existing[0])
+                    if not old.get('history_recovered') or old.get('event_id') == node['event_id']:
+                        continue
+                    if old['state'] == 'TERMINATED' and node['state'] != 'TERMINATED':
+                        continue
+                payload = json.dumps(node)
+                self.db.execute('INSERT OR IGNORE INTO events(uid,at,data) VALUES (?,?,?)',
+                                (node['event_id'],time.time(),payload))
+                self.db.execute('INSERT OR REPLACE INTO nodes VALUES (?,?)', (node['instance_id'],payload))
+                changed += 1
+            return changed
+
     def snapshot(self):
         with self.lock:
             cursor = self.db.execute('SELECT COALESCE(MAX(id),0) FROM events').fetchone()[0]
@@ -257,6 +284,7 @@ class Observer:
                 iterator = self.streams.get_shard_iterator(**args)['ShardIterator']
             self.shards[key] = (table,iterator)
     def poll(self):
+        historical = False
         for (arn,sid),(table,iterator) in list(self.shards.items()):
             try:
                 response = self.streams.get_records(ShardIterator=iterator,Limit=100)
@@ -280,6 +308,7 @@ class Observer:
                 data=record['dynamodb'];at=data.get('ApproximateCreationDateTime')
                 # Archive pre-snapshot changes without letting them regress current state.
                 fresh = at is None or at.timestamp() >= self.watermarks.get(table,0)
+                historical = historical or not fresh
                 keys=decode(data['Keys']);image=decode(data['NewImage']) if 'NewImage' in data else None
                 self.store.update(table,[(keys,image)] if fresh else [],self.region,arn+':'+record['eventID'],raw=record,
                                   checkpoint=(arn,sid,data['SequenceNumber'],0))
@@ -294,6 +323,9 @@ class Observer:
                 with self.store.lock,self.store.db:
                     self.store.db.execute('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,1)',(arn,sid,cp[0] if cp else None))
                 del self.shards[(arn,sid)]
+        if historical:
+            recovered = self.store.recover_history(self.region)
+            self.status['history_recovered'] = self.status.get('history_recovered',0) + recovered
     def reconcile_instances(self):
         with self.store.lock:
             rows = [json.loads(r[0]) for r in self.store.db.execute('SELECT data FROM records')]
@@ -313,6 +345,8 @@ class Observer:
         # Stop waits for an in-flight collection pass; after return no AWS read can start.
         with self.collection_lock:
             if enabled:
+                if not self.active.is_set():
+                    self.status['history_recovered'] = self.store.recover_history(self.region)
                 self.active.set();self.status.update(state='starting',error=None)
             else:
                 self.active.clear();self.status.update(state='paused',error=None)
