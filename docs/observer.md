@@ -106,9 +106,18 @@ streams reconcile every 30 seconds; denied or disabled streams fall back to
 Snapshot polling can miss intermediate updates or entire short-lived records.
 Streams have finite retention; trimmed checkpoints produce a visible gap warning
 and restart from retained records. SQLite cannot recover events never collected.
-The raw_events table includes retained pre-snapshot stream records; the replay UI
-uses events, the normalized observations made during collection. There is no
-invented reconstruction of old benchmark runs from summary timings.
+Start observer automatically recovers missing run summaries from the local
+raw_events archive. As retained pre-snapshot stream records arrive, Observer
+also recovers their summaries without applying old writes over current records
+or replacing normal live observations. Repeated starts do not duplicate events.
+These summaries appear in Live and Replay; the inspector labels their source
+and approximate creation time. They contain retained readiness and explicit
+termination evidence, but do not invent intermediate transitions. Deleted
+records alone do not prove termination.
+
+[DynamoDB Streams retains records for up to 24 hours](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html).
+The local archive can preserve records longer while its SQLite database is kept.
+Runs absent from both sources cannot be recovered by starting Observer.
 
 CloudFormation completion, EC2 running, and workload heartbeats do not establish
 readiness. CURRENT ownership is displayed as accepted readiness; candidate
