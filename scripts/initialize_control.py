@@ -33,14 +33,16 @@ def av_string(value: str) -> dict[str, str]:
 
 def build_transaction(args: argparse.Namespace, *, now: str, event_id: str) -> list[dict[str, Any]]:
     defaults = load_defaults()
-    if getattr(args, "binary_fanout", False) and getattr(args, "propagation_backend", "cloudformation") != "ec2":
+    binary_fanout = getattr(args, "binary_fanout", False)
+    if binary_fanout and getattr(args, "propagation_backend", "cloudformation") != "ec2":
         raise ValueError("Binary fan-out requires the EC2 backend")
     if not SHA256_RE.fullmatch(args.template_sha256):
         raise ValueError("--template-sha256 must be exactly 64 hexadecimal characters")
     if not SHA256_RE.fullmatch(args.daemon_artifact_sha256):
         raise ValueError("--daemon-artifact-sha256 must be exactly 64 hexadecimal characters")
-    if args.max_live_generations != 3:
-        raise ValueError("the safety contract fixes --max-live-generations at 3")
+    live_limits = (-1, 3) if binary_fanout else (3,)
+    if args.max_live_generations not in live_limits:
+        raise ValueError("--max-live-generations must be 3, or -1 for unlimited binary fan-out")
 
     control = {
         "start_requested": {"BOOL": False}, "stop_requested": {"BOOL": False},
@@ -65,7 +67,7 @@ def build_transaction(args: argparse.Namespace, *, now: str, event_id: str) -> l
         "daemon_artifact_version_id": av_string(args.daemon_artifact_version_id),
         "daemon_artifact_sha256": av_string(args.daemon_artifact_sha256.lower()),
         "max_generation": {"N": str(args.max_generation)},
-        "max_live_generations": {"N": "3"},
+        "max_live_generations": {"N": str(args.max_live_generations)},
         "concurrency_model": av_string(defaults["concurrency_model"]),
         "approved_region": av_string(defaults["aws_region"]),
         "approved_architecture": av_string(defaults["image_architecture"]),
@@ -82,7 +84,7 @@ def build_transaction(args: argparse.Namespace, *, now: str, event_id: str) -> l
         if not 0 <= args.max_generation <= 9:
             raise ValueError("Inherited EC2 cycles support max_generation 0 through 9")
         control.update(configuration_inheritance={"BOOL": True},
-            binary_fanout_enabled={"BOOL": bool(getattr(args, "binary_fanout", False))},
+            binary_fanout_enabled={"BOOL": bool(binary_fanout)},
             control_poll_seconds={"N": "2"}, control_max_age_seconds={"N": "15"}, retry_backoff_max_seconds={"N": "30"})
         if not re.fullmatch(r"[0-9]{12}", args.approved_account_id or ""):
             raise ValueError("EC2 requires --approved-account-id")
@@ -159,7 +161,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--daemon-artifact-sha256", required=True)
     parser.add_argument("--environment", default="sandbox")
     parser.add_argument("--max-generation", type=int, default=defaults["max_generation"])
-    parser.add_argument("--max-live-generations", type=int, default=defaults["max_live_generations"])
+    parser.add_argument("--max-live-generations", type=int, default=defaults["max_live_generations"],
+                        help="Use -1 for unlimited binary fan-out (default: %(default)s)")
     parser.add_argument("--region", default=defaults["aws_region"])
     parser.add_argument("--profile")
     parser.add_argument("--propagation-backend", choices=["cloudformation", "ec2"], default="cloudformation")

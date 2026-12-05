@@ -157,9 +157,11 @@ class FamilyDaemonTests(unittest.TestCase):
         world = World()
         settings = world.configs["r"].inherited_configuration["settings"]
         settings["max_generation"] = 5
+        settings["max_live_generations"] = -1
         world.configs["r"].inherited_configuration["sha256"] = digest(settings)
         world.run()
         self.assertEqual(len(world.configs), 63)
+        self.assertGreater(world.peak_live, 3)
         self.assertEqual(len(world.retired), 31)
         self.assertFalse(any(event == "dryrun" for event, _ in world.events))
         for path in world.retired:
