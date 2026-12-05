@@ -12,7 +12,8 @@ from scripts.validate_baked_ami import validate as validate_image
 
 ACCOUNT = '482268323955'
 REGION = 'us-west-2'
-TABLE = 'cloud-glider-sandbox-state'
+TABLE = 'cloud-glider-sandbox-audit'
+LEGACY_TABLE = 'cloud-glider-sandbox-state'
 STACK_PARAMS = {
     'cloud-glider-sandbox': 'AllowedImageId',
     'cloud-glider-sandbox-boundaries': 'AllowedImageId',
@@ -27,7 +28,7 @@ FIELDS = {'release_id', 'account', 'region', 'image_id', 'source_commit', 'daemo
 def key(release_id):
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}', release_id):
         raise ValueError('Invalid release ID')
-    return {'PK': {'S': 'RELEASE'}, 'SK': {'S': release_id}}
+    return {'PK': {'S': 'AUDIT#RELEASE'}, 'SK': {'S': 'MANIFEST#' + release_id}}
 
 
 def validate(record):
@@ -47,24 +48,42 @@ def validate(record):
     return record
 
 
-def resolve(ddb, release_id):
-    identity = key(release_id)
-    item = ddb.get_item(TableName=TABLE, Key=identity, ConsistentRead=True).get('Item', {})
+def read_manifest(ddb, table, identity, release_id):
+    item = ddb.get_item(TableName=table, Key=identity, ConsistentRead=True).get('Item')
+    if not item:
+        return None
     if any(item.get(k) != v for k, v in identity.items()):
-        raise ValueError('Missing release ' + release_id)
+        raise ValueError('Release key differs')
     record = validate({k: v.get('S') for k, v in item.items() if k not in identity})
     if record['release_id'] != release_id:
         raise ValueError('Release ID mismatch')
     return record
 
 
+def read_legacy_manifest(ddb, release_id):
+    return read_manifest(ddb, LEGACY_TABLE,
+        {'PK': {'S': 'RELEASE'}, 'SK': {'S': release_id}}, release_id)
+
+
+def resolve(ddb, release_id):
+    record = read_manifest(ddb, TABLE, key(release_id), release_id)
+    if record is None:
+        record = read_legacy_manifest(ddb, release_id)
+    if record is None:
+        raise ValueError('Missing release ' + release_id)
+    return record
+
+
 def publish(ddb, record):
     validate(record)
+    previous = read_legacy_manifest(ddb, record['release_id'])
+    if previous is not None and previous != record:
+        raise ValueError('Release ID already bound to different inputs')
     item = {**key(record['release_id']), **{k: {'S': v} for k, v in record.items()}}
     try:
         ddb.put_item(TableName=TABLE, Item=item, ConditionExpression='attribute_not_exists(PK)')
     except ddb.exceptions.ConditionalCheckFailedException:
-        if resolve(ddb, record['release_id']) != record:
+        if read_manifest(ddb, TABLE, key(record['release_id']), record['release_id']) != record:
             raise ValueError('Release ID already bound to different inputs') from None
 
 

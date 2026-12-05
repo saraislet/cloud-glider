@@ -101,6 +101,13 @@ Resources:
                 Condition:
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [BOOTSTRAP]
+              - Sid: ReadApprovedConfiguration
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/cloud-glider-${Environment}-configuration'
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [CONFIG]
               - Sid: UpdateOperatorRequestsAndFeedback
                 Effect: Allow
                 Action: dynamodb:UpdateItem
@@ -441,11 +448,80 @@ Resources:
               return {'PK': {'S': pk}, 'SK': {'S': sk}}
 
 
+          CONFIGURATION_SCHEMA = {'N': '1'}
+          CONTROL_FIELDS = frozenset("""
+              start_requested stop_requested cleanup_requested
+              operation_status last_result command_sequence active_command active_request_id
+              active_command_sequence last_result_sequence cycle_initialized operation_updated_at
+              max_generation max_live_generations
+              propagation_enabled cleanup_status emergency_hold
+              release_status release_token updated_at updated_by configuration_schema
+          """.split())
+          CONFIGURATION_FIELDS = frozenset("""
+              environment approved_account_id approved_region approved_architecture approved_instance_types
+              binary_fanout_enabled propagation_backend concurrency_model configuration_inheritance
+              heartbeat_interval_seconds readiness_poll_seconds readiness_required_heartbeats
+              readiness_timeout_seconds control_poll_seconds control_max_age_seconds retry_backoff_max_seconds
+              generation_table_name audit_table_name
+              approved_image_id daemon_artifact_bucket daemon_artifact_key daemon_artifact_version_id
+              daemon_artifact_sha256 desired_template_version desired_bootstrap_version template_s3_bucket
+              template_s3_key template_s3_version_id template_sha256 template_build_id launch_template_id
+              launch_template_version launch_template_sha256 smoke_stack_id release_revision
+              control_sha256 active_release_id
+          """.split())
+
+
+
+          def configuration_table(table):
+              return table.removesuffix('-state') + '-configuration'
+
+
+          class SplitControl(dict):
+              def __init__(self, state, configuration):
+                  self.state = state
+                  self.configuration = configuration
+                  super().__init__({k: v for k, v in state.items() if k not in CONFIGURATION_FIELDS})
+                  self.update({k: v for k, v in configuration.items() if k in CONFIGURATION_FIELDS})
+
+              def configuration_error(self):
+                  if not self.configuration:
+                      return 'CONFIG/GLOBAL is missing from the configuration table'
+                  if self.configuration.keys() - CONFIGURATION_FIELDS - {'PK', 'SK'}:
+                      return 'CONFIG/GLOBAL contains unsupported attributes'
+                  if self.configuration.get('audit_table_name') != self.state.get('audit_table_name'):
+                      return 'Configuration audit destination differs from the runtime routing field'
+                  return None
+
+
+          def control_state(control):
+              return control.state if isinstance(control, SplitControl) else control
+
+
+          def configuration_check(table, control):
+              if not isinstance(control, SplitControl) or not control.configuration:
+                  return []
+              guard = exact_condition(control.configuration)
+              for index, field in enumerate(sorted(CONFIGURATION_FIELDS - control.configuration.keys())):
+                  name = f'#missingConfig{index}'
+                  guard['ExpressionAttributeNames'][name] = field
+                  guard['ConditionExpression'] += f' AND attribute_not_exists({name})'
+              return [{'ConditionCheck': {'TableName': configuration_table(table), 'Key': key('CONFIG'),
+                  **guard}}]
+
+
           @timed
           def snapshot(ddb, table):
               keys = [key('CONTROL'), key('CURRENT'), key('HOLD', 'ACTIVE'), key('BOOTSTRAP', 'REQUEST')]
-              result = ddb.transact_get_items(TransactItems=[{'Get': {'TableName': table, 'Key': k}} for k in keys])
-              return [entry.get('Item', {}) for entry in result['Responses']]
+              reads = [{'Get': {'TableName': table, 'Key': k}} for k in keys]
+              result = ddb.transact_get_items(TransactItems=reads)
+              records = [entry.get('Item', {}) for entry in result['Responses']]
+              if 'configuration_schema' not in records[0]:
+                  return records
+              result = ddb.transact_get_items(TransactItems=[
+                  *reads, {'Get': {'TableName': configuration_table(table), 'Key': key('CONFIG')}}])
+              control, current, hold, request, configuration = [entry.get('Item', {}) for entry in result['Responses']]
+              require(control.get('configuration_schema') == CONFIGURATION_SCHEMA, 'Unsupported configuration schema')
+              return [SplitControl(control, configuration), current, hold, request]
 
 
           def require(condition, message):
@@ -517,6 +593,9 @@ Resources:
 
           @timed
           def guard(control, current, hold, request, event_request, env, status):
+              if isinstance(control, SplitControl):
+                  error = control.configuration_error()
+                  require(error is None, error)
               require(control.get('propagation_backend') == {'S': 'ec2'}, 'Bootstrap requires an EC2 cycle; migrate offline')
               require(control.get('launch_template_id') == {'S': env['ALLOWED_LAUNCH_TEMPLATE_ID']}, 'Deployed launch template differs from CONTROL')
               require(request.get('request_id') == event_request.get('request_id'), 'Request identity changed')
@@ -977,18 +1056,21 @@ Resources:
               ready = {**request, 'request_id': {'S': next_id}, 'status': {'S': 'READY'},
                   'bootstrap_requested': {'BOOL': False}, 'propagation_enabled': {'BOOL': False},
                   'cleanup_requested': {'BOOL': False}, 'cleanup_status': {'S': 'COMPLETE'},
-                  'cleanup_completed_at': {'N': str(int(time.time()))}, **approval_reference(control)}
+                  'cleanup_completed_at': {'N': str(int(time.time()))}}
+              if not isinstance(control, SplitControl) or control.configuration:
+                  ready.update(approval_reference(control))
               for field in ('cleanup_retry_token', 'cleanup_retry_at', 'cleanup_retry_sequence',
                             'cycle_control', 'cycle_configuration_sha256', 'initial_propagation_enabled'):
                   ready.pop(field, None)
-              if 'release_revision' in control:
+              if 'control_revision' in ready:
                   ready.pop('control_sha256', None)
               ready.pop('stack_id', None)
               ready.pop('instance_id', None)
               ready.pop('requested_at', None)
               ready['prepared_at'] = {'N': str(int(time.time()))}
+              state = control_state(control)
               control_guard = {'ConditionCheck': {'TableName': table, 'Key': key('CONTROL'),
-                  **exact_condition({k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {'updated_at', 'updated_by'}})}}
+                  **exact_condition({k: v for k, v in state.items() if k not in OPERATOR_FIELDS | {'updated_at', 'updated_by'}})}}
               live_control = read_item(ddb, table, 'CONTROL', 'GLOBAL')
               if (live_control.get('active_command') == {'S': 'CLEANUP'}
                       and live_control.get('active_request_id') == {'S': request_id}):
@@ -999,7 +1081,7 @@ Resources:
                   # Acknowledge the matching operator command atomically with cycle reset.
                   # Use fresh interface fields; inherited settings may contain older timestamps.
                   acknowledgement = command_update(table, live_control, assignments)['Update']
-                  for i, (field, value) in enumerate(control.items()):
+                  for i, (field, value) in enumerate(state.items()):
                       if field in OPERATOR_FIELDS | {'updated_at', 'updated_by'}:
                           continue
                       acknowledgement['ExpressionAttributeNames'][f'#pin{i}'] = field
@@ -1007,7 +1089,7 @@ Resources:
                       acknowledgement['ConditionExpression'] += f' AND #pin{i} = :pin{i}'
                   control_guard = {'Update': acknowledgement}
               ddb.transact_write_items(TransactItems=[
-                  control_guard,
+                  control_guard, *configuration_check(table, control),
                   {'ConditionCheck': {'TableName': table, 'Key': key('LOCK', 'PROVISIONING'), 'ConditionExpression': 'attribute_not_exists(PK)'}},
                   {'Put': {'TableName': table, 'Item': {**key('CURRENT'), 'status': {'S': 'UNINITIALIZED'},
                       'environment': {'S': env['ENVIRONMENT']}}, **exact_condition(current)}},
@@ -1162,6 +1244,7 @@ Resources:
 
           def command_update(table, control, assignments):
               require(set(assignments) <= OPERATOR_FIELDS, 'Controller cannot change approved settings')
+              control = control_state(control)
               guard = exact_condition(control)
               names, values = guard['ExpressionAttributeNames'], guard['ExpressionAttributeValues']
               # Guard absent interface fields too, so a concurrent console edit is never overwritten.
@@ -1230,11 +1313,15 @@ Resources:
                   return reject('Request rejected: choose just one switch: start, stop, or cleanup.')
               if 'propagation_enabled' in control:
                   return reject('Request rejected: this installation still needs the offline lifecycle migration.')
-              if control.get('environment') != {'S': env['ENVIRONMENT']}:
-                  return reject('Request rejected: control environment does not match this Lambda.')
-              if control.get('generation_table_name') != {'S': env['GENERATION_TABLE']}:
-                  return reject('Request rejected: migrate the generation table configuration first.')
               action = {'start_requested': 'START', 'stop_requested': 'STOP', 'cleanup_requested': 'CLEANUP'}[selected[0]]
+              if isinstance(control, SplitControl) and action == 'START':
+                  error = control.configuration_error()
+                  if error:
+                      return reject('Start rejected: ' + error + '.')
+              if (action == 'START' or not isinstance(control, SplitControl)) and control.get('environment') != {'S': env['ENVIRONMENT']}:
+                  return reject('Request rejected: control environment does not match this Lambda.')
+              if (action == 'START' or not isinstance(control, SplitControl)) and control.get('generation_table_name') != {'S': env['GENERATION_TABLE']}:
+                  return reject('Request rejected: migrate the generation table configuration first.')
               if action == 'START' and control.get('audit_table_name') != {'S': 'cloud-glider-' + env['ENVIRONMENT'] + '-audit'}:
                   return reject('Request rejected: migrate the audit table configuration first.')
               original = request
@@ -1290,7 +1377,8 @@ Resources:
                                       operation_status={'S': 'PROPAGATION_ENABLED'})
                   else:
                       return reject('Start rejected: bootstrap is already submitted or ambiguous. Inspect it or request cleanup before a new launch.')
-                  extra = [{'ConditionCheck': {'TableName': table, 'Key': key('HOLD', 'ACTIVE'), 'ConditionExpression': 'attribute_not_exists(PK)'}}]
+                  extra = [*configuration_check(table, control), {'ConditionCheck': {'TableName': table,
+                      'Key': key('HOLD', 'ACTIVE'), 'ConditionExpression': 'attribute_not_exists(PK)'}}]
               elif action == 'STOP':
                   updated['propagation_enabled'] = {'BOOL': False}
                   feedback.update(last_result={'S': 'Propagation stopped. Running instances remain intact.'},
@@ -1515,7 +1603,8 @@ Resources:
                       or request.get('cleanup_status', {}).get('S') not in ('IDLE', 'COMPLETE')
                       or any(control.get(f) != {'BOOL': False} for f in ('start_requested','stop_requested','cleanup_requested'))):
                   return False
-              if int(current.get('generation', {}).get('S', '-1')) != int(control['max_generation']['N']):
+              pinned = request.get('cycle_control', {}).get('M', control)
+              if int(current.get('generation', {}).get('S', '-1')) != int(pinned['max_generation']['N']):
                   return False
               table = env['STATE_TABLE']
               return command_transaction(ddb, [

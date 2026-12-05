@@ -33,6 +33,8 @@ class MemoryDdb:
         expected = "cloud-glider-sandbox-generations" if item["PK"]["S"].startswith("GEN#") else "table"
         if item["PK"]["S"] in ("AUDIT#PROPAGATION", "AUDIT#RELEASE"):
             expected = "cloud-glider-sandbox-audit"
+        if item["PK"]["S"] == "CONFIG":
+            expected = "table-configuration"
         assert kw["TableName"] == expected, (kw["TableName"], expected)
 
     def get_item(self, **kw):
