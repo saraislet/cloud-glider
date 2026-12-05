@@ -174,7 +174,7 @@ def inherited_envelope(control, request_id, enabled):
             'Inherited cycles support generation 0 through 9')
     live_limits = (-1, 3) if binary['BOOL'] else (3,)
     require(type(settings['max_live_generations']) is int and settings['max_live_generations'] in live_limits,
-            'Inherited live generation limit must be 3, or -1 for unlimited binary fan-out')
+            'Inherited live generation limit (max_live_generations) must be 3, or -1 for unlimited binary fan-out')
     settings.update(schema_version='3', request_id=request_id, binary_fanout_enabled=binary['BOOL'],
         initial_propagation_enabled=enabled,
         retry_backoff_max_seconds=int(control.get('retry_backoff_max_seconds', {'N': '30'})['N']),
@@ -944,7 +944,7 @@ def consume_command(ddb, env, event_control=None):
             return reject('Request rejected: the internal lifecycle record is missing; inspect before restarting.')
         try:
             request = prepared_request(control, current)
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             return reject('Request rejected: ' + str(exc))
     if request.get('schema_version') != {'S': '2'}:
         return reject('Request rejected: migrate the legacy lifecycle before using these switches.')
@@ -969,16 +969,18 @@ def consume_command(ddb, env, event_control=None):
             updated.update(bootstrap_requested={'BOOL': True}, propagation_enabled={'BOOL': True})
             if 'release_revision' in control:
                 updated.pop('control_sha256', None)
-            if control.get('configuration_inheritance') == {'BOOL': True}:
-                require(control.get('propagation_backend') == {'S': 'ec2'}, 'Inheritance requires EC2')
-                envelope = inherited_envelope(control, request_id, True)
-                updated.update(cycle_control={'M': {k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {'control_sha256'}}},
-                    **approval_reference(control),
-                    cycle_configuration_sha256={'S': envelope['sha256']},
-                    initial_propagation_enabled={'BOOL': True})
             try:
+                if control.get('configuration_inheritance') == {'BOOL': True}:
+                    require(control.get('propagation_backend') == {'S': 'ec2'}, 'Inheritance requires EC2')
+                    envelope = inherited_envelope(control, request_id, True)
+                    updated.update(cycle_control={'M': {k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {'control_sha256'}}},
+                        **approval_reference(control),
+                        cycle_configuration_sha256={'S': envelope['sha256']},
+                        initial_propagation_enabled={'BOOL': True})
                 guard(control, current, hold, updated, updated, env, 'READY')
-            except (RuntimeError, KeyError, ValueError) as exc:
+            except KeyError as exc:
+                return reject(f'Start rejected: required configuration key {exc.args[0]!r} is missing. Check CONTROL and the bootstrap deployment.')
+            except (RuntimeError, ValueError) as exc:
                 return reject('Start rejected: ' + str(exc))
             feedback.update(active_command={'S': 'START'}, active_request_id={'S': request_id},
                 active_command_sequence={'N': next_sequence}, operation_status={'S': 'STARTING'},

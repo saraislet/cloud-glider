@@ -228,6 +228,18 @@ class OperatorControlTests(unittest.TestCase):
         self.assertIn('lifecycle record is missing', self.control['last_result']['S'])
         self.ec2.run_instances.assert_not_called()
 
+    def test_incomplete_release_is_reported_when_preparing_first_request(self):
+        self.ddb.items.pop(('BOOTSTRAP', 'REQUEST'))
+        self.control.update(release_revision={'S': 'pending'}, release_status={'S': 'STAGING'})
+
+        self.submit('start_requested')
+
+        self.assertEqual(self.control['start_requested'], {'BOOL': False})
+        self.assertEqual(self.control['operation_status'], {'S': 'REJECTED'})
+        self.assertIn('CONTROL release is incomplete', self.control['last_result']['S'])
+        self.assertNotIn(('BOOTSTRAP', 'REQUEST'), self.ddb.items)
+        self.ec2.run_instances.assert_not_called()
+
     def test_python_start_targets_control_without_status_prerequisites(self):
         command = operator.build_control_request('table', self.control, 'start', 'operator', 100)
         self.assertEqual(command['Update']['Key'], controller.key('CONTROL'))
