@@ -149,6 +149,26 @@ class CleanupTests(unittest.TestCase):
         self.cfn.delete_stack.assert_not_called()
         self.assertEqual(self.request['propagation_enabled'], {'BOOL': True})
 
+    def test_settled_quota_rejection_does_not_block_cleanup_but_unknown_sibling_does(self):
+        def submission(path, token):
+            return {**controller.key("GEN#" + path, "SUBMISSION"), "request_id": {"S": "1"},
+                    "token": {"S": token}, "settled": {"BOOL": False}}
+
+        rejection = submission("r0", "quota-token")
+        rejection.update(settled={"BOOL": True}, launch_rejected={"BOOL": True},
+                         launch_rejection_code={"S": "VcpuLimitExceeded"})
+        self.ddb.items[("GEN#r0", "SUBMISSION")] = rejection
+        self.ddb.items[("GEN#r1", "SUBMISSION")] = submission("r1", "unknown-token")
+        self.step()
+        self.assertEqual(self.request["cleanup_status"], {"S": "QUIESCING"})
+        self.ec2.terminate_instances.assert_not_called()
+
+        del self.ddb.items[("GEN#r1", "SUBMISSION")]
+        self.step()
+        self.assertEqual(self.request["cleanup_status"], {"S": "COMPLETE"})
+        self.assertNotIn(("GEN#r0", "SUBMISSION"), self.ddb.items)
+        self.ec2.terminate_instances.assert_not_called()
+
     def test_provisioning_marker_waits_then_requires_attention_without_reset(self):
         self.ddb.items[('LOCK', 'PROVISIONING')] = {**controller.key('LOCK', 'PROVISIONING'), 'request_id': {'S': '1'}}
         self.step()
