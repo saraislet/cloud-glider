@@ -46,7 +46,8 @@ class FamilyBootstrapTests(unittest.TestCase):
         fixture.request.pop('control_sha256')
         fixture.request['control_revision'] = fixture.control['release_revision']
         chain = controller.inherited_envelope(fixture.control, '1', True)
-        fixture.control.update(binary_fanout_enabled={"BOOL": True}, max_generation={"N": "2"})
+        fixture.control.update(binary_fanout_enabled={"BOOL": True}, max_generation={"N": "2"},
+                               max_live_generations={"N": "-1"})
         self.assertEqual(controller.fingerprint(fixture.control), digest)
         fixture.submit('start_requested')
         self.assertEqual(fixture.control['operation_status'], {"S": "SUBMITTED"})
@@ -55,6 +56,8 @@ class FamilyBootstrapTests(unittest.TestCase):
         envelope = config['inherited_configuration']
         self.assertTrue(envelope['settings']['binary_fanout_enabled'])
         self.assertEqual(envelope['settings']['max_generation'], 2)
+        self.assertEqual(envelope['settings']['max_live_generations'], -1)
+        self.assertEqual(fixture.request['cycle_control']['M']['max_live_generations'], {"N": "-1"})
         self.assertNotEqual(envelope['sha256'], chain['sha256'])
         self.assertEqual(envelope['sha256'], fixture.request['cycle_configuration_sha256']['S'])
 
@@ -65,6 +68,12 @@ class FamilyBootstrapTests(unittest.TestCase):
             changed[name] = value
             with self.assertRaises(RuntimeError):
                 test_cleanup.controller.inherited_envelope(changed, "1", True)
+
+    def test_unlimited_limit_requires_binary_mode(self):
+        fixture = self.fixture()
+        fixture.control.update(binary_fanout_enabled={"BOOL": False}, max_live_generations={"N": "-1"})
+        with self.assertRaisesRegex(RuntimeError, "live generation limit"):
+            test_cleanup.controller.inherited_envelope(fixture.control, "1", True)
 
     def test_operator_start_delivers_pinned_envelope_to_seed_parameters(self):
         fixture = self.fixture()

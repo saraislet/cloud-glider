@@ -31,8 +31,11 @@ tokens bound expansion. Single-successor mode permits the next launch after exac
 predecessor shutting-down/terminated observation, without a global inventory count.
 Own retirement still waits for confirmed predecessor termination. This preserves
 the three-instance chain bound through local retirement ordering and allows overlap.
-The old
-CONTROL max_live_generations attribute is legacy metadata for inherited cycles.
+Binary fan-out accepts a CONTROL `max_live_generations` value of `-1` to
+explicitly designate unlimited live generations. START pins it in the inherited
+configuration. The historical value `3` remains valid for binary cycles and
+continues to carry no ceiling. This exception applies only to inherited binary
+EC2 cycles.
 
 ## Controls, independence and performance
 

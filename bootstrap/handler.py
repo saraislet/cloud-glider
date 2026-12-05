@@ -172,8 +172,9 @@ def inherited_envelope(control, request_id, enabled):
     require(type(binary.get('BOOL')) is bool, 'binary_fanout_enabled must be Boolean')
     require(type(settings['max_generation']) is int and 0 <= settings['max_generation'] <= 9,
             'Inherited cycles support generation 0 through 9')
-    require(type(settings['max_live_generations']) is int and settings['max_live_generations'] == 3,
-            'Inherited live generation limit must be 3')
+    live_limits = (-1, 3) if binary['BOOL'] else (3,)
+    require(type(settings['max_live_generations']) is int and settings['max_live_generations'] in live_limits,
+            'Inherited live generation limit must be 3, or -1 for unlimited binary fan-out')
     settings.update(schema_version='3', request_id=request_id, binary_fanout_enabled=binary['BOOL'],
         initial_propagation_enabled=enabled,
         retry_backoff_max_seconds=int(control.get('retry_backoff_max_seconds', {'N': '30'})['N']),

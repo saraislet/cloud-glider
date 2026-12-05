@@ -36,9 +36,13 @@ BOOTSTRAP/REQUEST stores the cycle configuration digest, initial enabled state
 and immutable control snapshot. The seed receives CycleConfiguration and
 ConfigurationSha256 through CloudFormation. Agents inherit this configuration;
 they do not poll CONTROL to obtain depth, mode, timing or artifact values.
-Edits during a run are next-cycle settings only. Legacy max_live_generations is
-ignored by families; no live-instance, total-allocation, rate or permit gate is
-implemented for binary mode.
+Edits during a run are next-cycle settings only. For binary fan-out, set
+`max_live_generations = -1` to explicitly designate unlimited live generations.
+For new state, use `--propagation-backend ec2 --binary-fanout --max-live-generations -1`.
+For existing state, use a reviewed conditional update of CONTROL while idle,
+then START to pin the value for the cycle. Existing binary configurations with
+the historical value `3` also run without a live-generation ceiling.
+`max_generation` still limits tree depth.
 
 STOP/HOLD is asynchronous for launches. Nodes latch it and publish STOP records
 for themselves and their immediate children. Extra descendants can be launched
