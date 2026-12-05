@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cloud Glider diagnostics · ConsoleMe</title>
+<link rel="stylesheet" href="/static/css/glider-diagnostics.css"></head><body>
+<header class="consoleme-header">
+<nav aria-label="ConsoleMe">
+<a class="consoleme-brand" href="/"><img src="/images/logos/logo192.png" alt="">ConsoleMe</a>
+<a href="/">AWS Console Roles</a>
+<a id="recentLink" href="/glider/runs?view=recent">Recent Runs</a>
+<a href="/glider/errors">Recent Errors</a>
+</nav>
+</header>
+<main id="recentView" hidden>
+<h1>Recent Runs</h1>
+<section>
+<p id="recentStatus" class="secondary" role="status">Reading recent runs…</p>
+<div class="scroll"><table><thead><tr><th scope="col">Run</th><th scope="col">Start accepted (UTC)</th><th scope="col">Cleanup verified (UTC)</th></tr></thead><tbody id="recentRows"></tbody></table></div>
+<p><a href="?view=recent">Refresh runs</a> <button id="olderRuns" type="button" hidden>Load older runs</button></p>
+</section>
+</main>
+<main id="diagnosticsView">
+<h1>Run diagnostics</h1>
+<form id="search"><label for="run">Run number</label><input id="run" name="run" inputmode="numeric" pattern="[1-9][0-9]{0,17}" list="recent"><datalist id="recent"></datalist><button>Open run</button><button id="latest" type="button">Latest run</button></form>
+<div id="recentRuns" class="row" aria-label="Recent runs"></div>
+<p id="sync" class="secondary" role="status">Reading local history…</p>
+<section><h2 id="runTitle">Run history</h2><p id="phase"></p><p id="elapsed"></p><small id="benchmark"></small>
+<div class="scroll"><table><thead><tr><th>Time (UTC)</th><th>Observation</th><th>Evidence</th></tr></thead><tbody id="events"></tbody></table></div></section>
+<section><details id="live"><summary>Current bootstrap and control status</summary><p class="secondary">Latest DynamoDB values for the sandbox.</p><div id="state"></div></details></section>
+<section><h2>AWS evidence</h2>
+<form id="inspect"><label for="resource">Resource ARN</label><input id="resource" name="resource" placeholder="IAM role, Lambda function, or CloudFormation stack"><button>Inspect</button></form>
+<p class="row"><button id="runEvidence" type="button">Inspect run window</button><label>CloudTrail Region <select id="region"><option>us-west-2</option><option>us-east-1</option></select></label></p>
+<p id="window" class="secondary"></p><div id="sources"></div></section>
+</main>
+<script src="/glider/diagnostics.js"></script></body></html>

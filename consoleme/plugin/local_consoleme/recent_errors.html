@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recent Errors · ConsoleMe</title>
+  <link rel="stylesheet" href="/static/css/glider-diagnostics.css">
+</head>
+<body>
+  <header class="consoleme-header">
+    <nav aria-label="ConsoleMe">
+      <a class="consoleme-brand" href="/"><img src="/images/logos/logo192.png" alt="">ConsoleMe</a>
+      <a href="/">AWS Console Roles</a>
+      <a href="/glider/runs?view=recent">Recent Runs</a>
+      <a href="/glider/errors" aria-current="page">Recent Errors</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Recent Errors</h1>
+    <section aria-labelledby="bootstrapTitle">
+      <h2 id="bootstrapTitle">Glider errors</h2>
+      <p class="secondary">Recorded DynamoDB failures and CloudWatch errors for <code>cloud-glider-sandbox-bootstrap</code> in us-west-2. Historical coverage may be incomplete.</p>
+      <p id="errorWindow" class="secondary"></p>
+      <div class="row">
+        <button id="newestErrors" type="button">Latest hour</button>
+        <button id="olderErrors" type="button">Previous hour</button>
+      </div>
+      <p id="errorStatus" class="secondary" role="status"></p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Error</th><th scope="col">Run</th><th scope="col">Evidence</th></tr></thead>
+          <tbody id="errorRows"></tbody>
+        </table>
+      </div>
+      <p><button id="moreErrors" type="button" hidden>Load more events</button></p>
+    </section>
+  </main>
+  <script src="/glider/recent_errors.js"></script>
+</body>
+</html>

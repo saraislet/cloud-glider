@@ -1,0 +1,14 @@
+{
+  "plugin/setup.py": "69d9b7d3544c6d39cb237e1074b6e0c65cc458ec587e9b0443ef758534bc0865",
+  "plugin/local_consoleme/diagnostics.js": "701688ea15e41271cee8587c9fb980b77de8ebc391a938d83154fdcab35ef244",
+  "plugin/local_consoleme/recent_errors.html": "5d6191bc1fee7eedcb8592eef0be890ba563cff1323cf281881ef0ead491baa9",
+  "plugin/local_consoleme/diagnostics.py": "f1c543e0db97abf900b9c43cfa22b6694037579b8080a0eb5826c41ca779b748",
+  "plugin/local_consoleme/access.py": "2be36223c02c8f615a069e9da4190128f9dab17e704d36894e4c0231b57cf446",
+  "plugin/local_consoleme/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "plugin/local_consoleme/diagnostics.html": "786b2505f7d9a533138bd3c555888659578f4e4901d015afa31d9643efb990ca",
+  "plugin/local_consoleme/projector.py": "1cc6d8d586960bedd4d4903ff7b3d03f60442703d8cddebfdf49cc2b0c00f199",
+  "plugin/local_consoleme/recent_errors.js": "75f7f403ee9178ee29538bc4783730d66695eb321837f4ef7f9f69b1cdb20144",
+  "plugin/local_consoleme/ddb_runs.py": "69a3eb915002809e6dfee2bb331f1e311ec61e89d91e968fa283bef402192567",
+  "plugin/local_consoleme/diagnostic_sources.py": "337269e870c9a1fa7d7543a486d54cfac47d3142313c2a5eb04c5f55551c4f30",
+  "plugin/local_consoleme/run_history.py": "d66c0929253edd91f4be3d614794627c84a65b816cd33b97e1dd2df903ae76c4"
+}
