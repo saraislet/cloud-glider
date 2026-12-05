@@ -96,7 +96,7 @@ class World:
 
 class FamilyDaemonTests(unittest.TestCase):
     def test_retirement_and_persisted_stop_exit_normally_for_diagnostic_drain(self):
-        for result in ("RETIRING", "STOPPED"):
+        for result in ("RETIRING", "STOPPED", "QUOTA_LIMITED"):
             with self.subTest(result=result), patch("cloud_glider.family_daemon.Path") as path:
                 path.return_value.__truediv__.return_value.exists.return_value = False
                 monitor = Mock()
@@ -168,6 +168,45 @@ class FamilyDaemonTests(unittest.TestCase):
             for child in child_paths(path, validate(world.configs[path])):
                 if child_paths(child, validate(world.configs[child])):
                     self.assertLess(world.events.index(("propagated", child)), world.events.index(("retire", path)))
+
+    def test_quota_rejection_stops_handoffs_even_if_first_sibling_is_ambiguous(self):
+        cfg = family_config()
+        node = {"status": "OWNER", "owner": cfg.instance_id}
+        gateway = Mock()
+        gateway.read_node.return_value = node
+
+        def launch(spec):
+            if spec["node_path"] == "r0":
+                raise TransientFailure("ambiguous sibling")
+            node["status"] = "QUOTA_LIMITED"
+            raise TransientFailure("definitive vCPU quota rejection")
+
+        gateway.launch_child.side_effect = launch
+        agent = FamilyDaemon(cfg, gateway, clock=lambda: 100, monitor=FixedMonitor())
+        self.assertEqual(agent.cycle(), "QUOTA_LIMITED")
+        self.assertEqual([entry.args[0] for entry in gateway.stop_node.call_args_list], ["r", "r0", "r1"])
+        gateway.terminate_quota_limited_self.assert_called_once_with(node)
+        gateway.publish_propagation.assert_not_called()
+        gateway.accept_child.assert_not_called()
+        gateway.retire_self.assert_not_called()
+
+    def test_quota_termination_resumes_after_restart_and_stop(self):
+        cfg = family_config()
+        gateway = Mock()
+        node = {"status": "QUOTA_LIMITED", "owner": cfg.instance_id}
+        gateway.read_node.return_value = node
+        gateway.terminate_quota_limited_self.side_effect = [TransientFailure("response lost"), None]
+        for attempt in range(2):
+            monitor = FixedMonitor()
+            monitor.stopped = True
+            agent = FamilyDaemon(cfg, gateway, clock=lambda: 100, monitor=monitor)
+            if attempt == 0:
+                with self.assertRaisesRegex(TransientFailure, "response lost"):
+                    agent.cycle()
+            else:
+                self.assertEqual(agent.cycle(), "QUOTA_LIMITED")
+        gateway.launch_child.assert_not_called()
+        self.assertEqual(gateway.terminate_quota_limited_self.call_count, 2)
 
     def test_failed_real_child_launch_preserves_predecessor(self):
         world = World(); world.nodes["r"] = {"owner": world.configs["r"].instance_id, "status": "OWNER"}
