@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.request_bootstrap import fingerprint, approval_matches
 from scripts.shared_ami_release import STACK_PARAMS, resolve
 from scripts.validate_baked_ami import validate as validate_image
+from scripts.startup_data import startup_config
 from scripts.release_sandbox import generation_template_url, bootstrap_definition, source_definition, ROOT
 
 
@@ -62,8 +63,9 @@ def verify_launch_startup(template, launch):
     require(template['Resources']['GenerationLaunchTemplate']['Properties']['LaunchTemplateData']['UserData'] == expected,
             'Deployed launch startup script differs')
     raw = base64.b64decode(launch['UserData'], validate=True).decode()
-    require('CLOUD_GLIDER_USER_DATA_UPTIME=' in raw and 'CLOUD_GLIDER_USER_DATA_EPOCH=$EPOCHREALTIME' in raw,
-            'Root startup entry marker missing from numeric launch pin')
+    require(raw.lstrip().startswith('{') and json.loads(raw).get('schema_version')=='go-bootstrap-v1',
+            'Native Go startup envelope missing from numeric launch pin')
+    startup_config(raw)
 
 
 def verify_listener(mapping):
@@ -123,6 +125,15 @@ def smoke_result(text, digest):
             require(result.get('daemon_sha256') == digest, 'Smoke digest differs')
             require(result.get('ec2_contract') == 'EC2_BAKED_CONTRACT_PASS' and
                     result.get('free_bytes', 0) >= 384 * 1024 * 1024, 'Smoke contract/headroom failed')
+            if result.get('runtime_language') == 'go':
+                native=result.get('go_build')
+                require(result.get('go_contract') == 'GO_EC2_FAMILY_CONTRACT_PASS' and
+                        isinstance(native,dict) and native.get('goos') == 'linux' and
+                        native.get('goarch') == 'arm64' and native.get('go_version') == 'go1.26.0',
+                        'Native Go smoke contract failed')
+                require(result.get('bootstrap_runtime')=='go-native-v1' and
+                        result.get('python_present') is False and result.get('cloud_init_present') is False,
+                        'Python-free native boot contract failed')
             return result
     raise ValueError('Explicit guest smoke result is missing')
 
@@ -210,7 +221,7 @@ def main():
               Versions=[out['LaunchTemplateVersion']])['LaunchTemplateVersions'][0]['LaunchTemplateData']
     startup_template = c.get_template(StackName='cloud-glider-sandbox-launch-template', TemplateStage='Original')['TemplateBody']
     verify_launch_startup(json.loads(startup_template) if isinstance(startup_template, str) else startup_template, launch)
-    config = json.loads(base64.b64decode(launch['UserData']).decode().split("<<'JSON'\n", 1)[1].split('\nJSON', 1)[0])
+    config = startup_config(base64.b64decode(launch['UserData']).decode())
     listener = boto3.Session(profile_name=a.listener_profile or a.profile, region_name='us-west-2')
     require(listener.client('sts').get_caller_identity()['Account'] == identity['Account'], 'Wrong listener account')
     outputs = {x['OutputKey']: x['OutputValue'] for x in stacks['-bootstrap']['Outputs']}
@@ -237,6 +248,9 @@ def main():
             'Smoke evidence belongs to another AMI')
     result = (smoke_signal_result(smoke, a.daemon_sha256) if a.smoke_signal else
               smoke_result(a.smoke_console.read_text(), a.daemon_sha256))
+    if result.get('runtime_language') == 'go':
+        require(result['go_build']['source_commit'] == a.source_commit, 'Native Go source differs')
+        require(control.get('configuration_inheritance')=={'BOOL':True}, 'Native Go release requires inherited configuration')
     # Re-read mutable controls after collection; never publish stale idle proof.
     require(control == get('CONTROL') and request == get('BOOTSTRAP', 'REQUEST') and
             current == get('CURRENT') and hold == get('HOLD', 'ACTIVE'), 'State changed during validation')

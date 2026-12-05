@@ -19,59 +19,31 @@ systemctl stop apt-daily.timer apt-daily-upgrade.timer
 export DEBIAN_FRONTEND=noninteractive
 export PIP_NO_CACHE_DIR=1
 apt-get -o APT::Update::Error-Mode=any update
-apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends python3 python3-venv ca-certificates \
+apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends systemd-resolved systemd-timesyncd iproute2 ca-certificates \
   curl rsync gdisk parted dosfstools e2fsprogs grub-efi-arm64-bin linux-aws
 cd /tmp/glider-image
 printf '%s  daemon.tar.gz\n' "$DAEMON_SHA256" | sha256sum -c -
-# The baked runtime uses boto3; reject a source image that already contains AWS CLI.
+# Reject a source image that already contains AWS CLI.
 if command -v aws >/dev/null 2>&1 || [ -e /usr/local/aws-cli ]; then
   echo 'Baked source AMI must not contain AWS CLI' >&2
   exit 1
 fi
-install -d -m 0750 /opt/cloud-glider /etc/cloud-glider /var/lib/cloud-glider /usr/local/lib/cloud-glider
-# The repository artifact contains regular files only. Reject traversal and links.
-python3 - <<'PY'
-import tarfile
-from pathlib import PurePosixPath
-with tarfile.open('daemon.tar.gz') as archive:
-    for member in archive.getmembers():
-        p = PurePosixPath(member.name)
-        if not member.isfile() or p.is_absolute() or '..' in p.parts:
-            raise SystemExit('unsafe daemon archive')
-    archive.extractall('/opt/cloud-glider', filter='data')
-PY
+install -d -m 0750 /opt/cloud-glider /etc/cloud-glider /var/lib/cloud-glider
+# Only two regular native executables may be extracted from the approved archive.
+mapfile -t members < <(tar -tzf daemon.tar.gz)
+test "${#members[@]}" -eq 2
+diff <(printf '%s\n' "${members[@]}" | sort) <(printf '%s\n' bin/cloud-glider-boot bin/cloud-glider-go)
+test "$(tar -tvzf daemon.tar.gz | awk 'substr($0,1,1) != "-" {bad++} END {print bad+0}')" = 0
+tar --extract --gzip --file daemon.tar.gz --directory /opt/cloud-glider --no-same-owner
 install -m 0644 daemon.tar.gz /opt/cloud-glider/daemon.tar.gz
-python3 -m venv /opt/cloud-glider/venv
-/opt/cloud-glider/venv/bin/pip install --disable-pip-version-check -r /opt/cloud-glider/requirements.txt
-/opt/cloud-glider/venv/bin/pip check
-/opt/cloud-glider/venv/bin/python -c "import boto3, botocore"
-install -m 0644 cloud-glider.service /etc/systemd/system/cloud-glider.service
-install -m 0755 verify_image.py /usr/local/lib/cloud-glider/verify_image.py
-install -m 0644 /opt/cloud-glider/cloud_glider/timing_export.py /usr/local/lib/cloud-glider/timing_export.py
-install -m 0755 export_failed_boot.py /usr/local/lib/cloud-glider/export_failed_boot.py
-install -m 0644 boot_profile.py /usr/local/lib/cloud-glider/boot_profile.py
-install -m 0755 smoke_test.py /usr/local/lib/cloud-glider/smoke_test.py
+/opt/cloud-glider/bin/cloud-glider-go --contract-smoke
+install -m 0644 cloud-glider.service cloud-glider-bootstrap.service /etc/systemd/system/
+install -d -m 0755 /etc/systemd/network
+install -m 0644 90-cloud-glider.network /etc/systemd/network/90-cloud-glider.network
 systemctl daemon-reload
 systemctl disable cloud-glider.service
-python3 - <<'PY'
-import hashlib,json,os,subprocess,tarfile
-from pathlib import Path
-paths=['opt/cloud-glider/daemon.tar.gz','etc/systemd/system/cloud-glider.service',
-       'usr/local/lib/cloud-glider/boot_profile.py','usr/local/lib/cloud-glider/verify_image.py','usr/local/lib/cloud-glider/smoke_test.py',
-       'usr/local/lib/cloud-glider/export_failed_boot.py','usr/local/lib/cloud-glider/timing_export.py']
-with tarfile.open('/opt/cloud-glider/daemon.tar.gz') as archive:
-    paths += ['opt/cloud-glider/'+member.name for member in archive.getmembers()]
-manifest={'schema_version':1,'daemon_sha256':os.environ['DAEMON_SHA256'].lower(),
- 'source_commit':os.environ['SOURCE_COMMIT'],
- 'files':{p:hashlib.sha256(Path('/'+p).read_bytes()).hexdigest() for p in paths}}
-Path('/etc/cloud-glider/image.json').write_text(json.dumps(manifest,indent=2)+'\n')
-Path('/etc/cloud-glider/packages.txt').write_bytes(subprocess.check_output(['dpkg-query','-W']))
-Path('/etc/cloud-glider/python-packages.txt').write_bytes(subprocess.check_output(['/opt/cloud-glider/venv/bin/pip','freeze','--all']))
-PY
-/usr/local/lib/cloud-glider/verify_image.py --expected-sha256 "$DAEMON_SHA256"
-/opt/cloud-glider/venv/bin/python /opt/cloud-glider/bin/cloud-glider --help
-for command in timeout python3 bash uname install cat chmod sha256sum tar gzip systemctl; do command -v "$command"; done
-systemd-analyze verify /etc/systemd/system/cloud-glider.service
+# Python/cloud-init are removed only from the target root, preserving the
+# disposable builder's active SSH/SSM connection throughout provisioning.
 # Keep the EC2 kernel; generic kernels and build-only packages consume scarce space.
 mapfile -t generic < <(dpkg-query -W -f='${binary:Package}\n' | grep -E '^linux-(image|modules)(-extra)?-[0-9].*-generic$|^linux-image-virtual$' || true)
 if [ "${#generic[@]}" -gt 0 ]; then apt-get purge -y "${generic[@]}"; fi

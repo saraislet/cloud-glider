@@ -1,0 +1,13 @@
+[Match]
+Driver=ena
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=ipv6
+IPv6AcceptRA=no
+
+[DHCPv4]
+UseDNS=yes
+UseRoutes=yes
+UseHostname=yes
+RouteMetric=100

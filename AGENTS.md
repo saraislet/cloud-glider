@@ -12,6 +12,11 @@
 
 ### Architecture and lifecycle invariants
 
+- Operator-approved decision 0032 selects the native Go daemon for new inherited
+  EC2 source releases. It preserves the existing schema-3 family protocol and
+  rejects unsupported legacy configurations; existing Python AMIs retain legacy
+  backend support. No live cycle changes runtime, image or backend.
+
 - The operator-approved EC2 backend in `docs/decisions/0019-direct-ec2-propagation.md` supersedes the CloudFormation-only rules below for explicitly selected EC2 cycles. CloudFormation retains the control plane and persistent launch template; decision 0031 replaces the seed with direct EC2 bootstrap and cleanup for EC2 cycles; successor daemons use direct EC2 APIs with a pinned numeric launch-template version and digest, cycle-fenced DynamoDB state, and EC2 dry-run continuation. EC2 launch may overlap accepted predecessor retirement; ownership remains with the retiring predecessor’s successor until termination is confirmed. See decision 0020. Legacy CloudFormation cycles retain the rules below. Never switch a live cycle's backend.
 
 - Manage generation creation and deletion through **CloudFormation**. Prefer declarative changes over direct AWS resource mutations.
