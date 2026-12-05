@@ -9,6 +9,10 @@ import time
 import uuid
 import re
 from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bootstrap.handler import CONFIGURATION_SCHEMA, SplitControl, configuration_check, configuration_table, control_state, key
 
 
 
@@ -69,7 +73,7 @@ def build_transaction(table, control, operator, request_id, now):
         'requested_at': {'S': datetime.fromtimestamp(now, timezone.utc).isoformat()},
         **approval_reference(control),
     }
-    approved = {k: v for k, v in control.items() if k not in OPERATOR_FIELDS | {'PK', 'SK', 'propagation_enabled', 'updated_at', 'updated_by'}}
+    approved = {k: v for k, v in control_state(control).items() if k not in OPERATOR_FIELDS | {'PK', 'SK', 'propagation_enabled', 'updated_at', 'updated_by'}}
     if not approved:
         raise ValueError('CONTROL must be initialized before bootstrap')
     names = {f'#f{i}': k for i, k in enumerate(approved)}
@@ -83,6 +87,7 @@ def build_transaction(table, control, operator, request_id, now):
         {'ConditionCheck': {'TableName': table, 'Key': {'PK': {'S': 'CONTROL'}, 'SK': {'S': 'GLOBAL'}},
             'ConditionExpression': ' AND '.join(f'#f{i} = :v{i}' for i in range(len(approved))),
             'ExpressionAttributeNames': names, 'ExpressionAttributeValues': values}},
+        *configuration_check(table, control),
         {'ConditionCheck': {'TableName': table, 'Key': {'PK': {'S': 'CURRENT'}, 'SK': {'S': 'GLOBAL'}},
             'ConditionExpression': '#s = :u AND attribute_not_exists(generation) AND attribute_not_exists(stack_id) AND attribute_not_exists(instance_id)',
             'ExpressionAttributeNames': {'#s': 'status'}, 'ExpressionAttributeValues': {':u': {'S': 'UNINITIALIZED'}}}},
@@ -112,6 +117,14 @@ def main(argv=None):
         return json.loads(output)
     control = aws('dynamodb', 'get-item', '--table-name', table, '--consistent-read',
                   '--key', json.dumps({'PK': {'S': 'CONTROL'}, 'SK': {'S': 'GLOBAL'}})).get('Item', {})
+    if 'configuration_schema' in control:
+        if control['configuration_schema'] != CONFIGURATION_SCHEMA:
+            raise SystemExit('Unsupported configuration schema')
+        configuration = aws('dynamodb', 'get-item', '--table-name', configuration_table(table),
+                            '--consistent-read', '--key', json.dumps(key('CONFIG'))).get('Item', {})
+        if not configuration or configuration.get('audit_table_name') != control.get('audit_table_name'):
+            raise SystemExit('Missing or mismatched CONFIG/GLOBAL')
+        control = SplitControl(control, configuration)
     if control.get('environment') != {'S': args.environment}:
         raise SystemExit('Missing or mismatched CONTROL environment')
     if 'propagation_enabled' in control:

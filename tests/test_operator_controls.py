@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import test_bootstrap as bootstrap_fixture
 from test_cleanup import MemoryDdb, controller, operator
+from scripts.migrate_configuration import split
 
 
 class OperatorControlTests(unittest.TestCase):
@@ -49,6 +50,35 @@ class OperatorControlTests(unittest.TestCase):
         self.assertIn('Bootstrap submitted', self.control['last_result']['S'])
         self.assertNotIn(('LOCK', 'PROVISIONING'), self.ddb.items)
         self.ec2.run_instances.assert_called_once()
+
+    def separate_configuration(self):
+        self.control['configuration_inheritance'] = {'BOOL': True}
+        state, config = split(self.control)
+        self.ddb.items[('CONTROL', 'GLOBAL')] = state
+        self.ddb.items[('CONFIG', 'GLOBAL')] = config
+        return config
+
+    def test_start_matches_configuration_and_pins_operating_limits(self):
+        config = self.separate_configuration()
+        self.submit('start_requested')
+        self.assertNotIn('launch_template_id', self.control)
+        pinned = self.request['cycle_control']['M']
+        self.assertEqual(pinned['launch_template_id'], config['launch_template_id'])
+        self.assertEqual(pinned['max_generation'], self.control['max_generation'])
+        self.assertEqual(pinned['max_live_generations'], self.control['max_live_generations'])
+        self.assertTrue(any(operation.get('ConditionCheck', {}).get('TableName') == 'table-configuration'
+                            for operation in self.ddb.transactions[0]))
+        self.ec2.run_instances.assert_called_once()
+
+    def test_missing_configuration_refuses_start_and_accepts_stop(self):
+        self.separate_configuration()
+        del self.ddb.items[('CONFIG', 'GLOBAL')]
+        self.submit('start_requested')
+        self.assertIn('CONFIG/GLOBAL is missing', self.control['last_result']['S'])
+        self.ec2.run_instances.assert_not_called()
+        self.request['propagation_enabled'] = {'BOOL': True}
+        self.submit('stop_requested')
+        self.assertEqual(self.request['propagation_enabled'], {'BOOL': False})
 
     def submitted_instance(self):
         params = controller.parameters(self.control, self.env, '1', self.request)
