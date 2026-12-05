@@ -270,3 +270,64 @@ while ready_at refreshes live proof every five seconds; Observer uses the former
 for readiness intervals and the latter for proof/heartbeat age. History records
 observed state transitions and survives SSE reconnection and SQLite restart.
 Existing recordings cannot establish first readiness if it was never captured.
+
+## Backfill ConsoleMe's durable history
+
+Observer's SQLite file is a recording, not the controller's durable run ledger.
+The collector starts paused. **Start observer** enables AWS reads. Each consistent
+DynamoDB scan records its full decoded snapshot in `raw_events` and replaces that
+table's materialized `records`. Stream reads resume from per-shard `checkpoints`,
+or the oldest retained record for a new shard. Original stream records, current
+record changes, normalized `events`, instance `nodes`, and the checkpoint commit
+atomically. A repeated stream event ID is ignored. Records older than a scan's
+watermark are archived without overwriting newer materialized state. Physical
+EC2 reconciliation adds actual instance-state observations. Historical recovery
+projects archived images separately into labeled summaries. SQLite uses WAL;
+keep the database and WAL together, or use SQLite's backup API for a standalone
+copy. The `/events` SSE connection sends a current node snapshot and then new
+normalized events; it does not collect AWS records itself. Replay reads `events`.
+
+To preserve surviving facts for ConsoleMe independently of this local recording:
+
+```sh
+python -m observer.audit_backfill \
+  --database /absolute/path/to/.observer/events.sqlite3 \
+  --plan /private/tmp/observer-audit-plan.json
+# Review the manifest, then append with an expiring GliderManager profile:
+python -m observer.audit_backfill \
+  --database /absolute/path/to/.observer/events.sqlite3 \
+  --plan /private/tmp/observer-audit-applied.json \
+  --profile YOUR_GLIDER_MANAGER_PROFILE --apply
+```
+
+Preview is offline and reads SQLite in a consistent read-only transaction.
+Apply is pinned to sandbox account `482268323955`, `us-west-2`, and
+`cloud-glider-sandbox-audit`. It assumes the existing
+`cloud-glider-sandbox-consoleme-history-writer` and diagnostics reader roles;
+it changes no permissions, lifecycle state, or resources. The writer must already
+allow conditional PutItem for the seven history attributes. Each append is
+conditional and verified through a strongly consistent reader query. A retry
+keeps existing evidence; conflicting content fails verification. A failure can
+leave a verified partial import; rerun safely to finish it. Keep the local
+manifest with the original archive as provenance. No raw archive payloads or
+credentials are committed.
+
+Only `RUN_HISTORY` is written. An archived `BOOTSTRAP/REQUEST` image with
+`cleanup_status=COMPLETE`, a valid source `cleanup_completed_at`, and a matching
+successor proves a cleanup receipt. Attribute it to `cleanup_target_request_id`,
+not the prepared next `request_id`. A `RESOURCE#<instance>` termination receipt
+must match the run and exact instance. Normalized physical EC2 `terminated`
+observations are also preserved as `TERMINATED`, never `COMPLETE`. A deleted row,
+logical terminal state, or Observer's all-observed-instances **Complete** label
+cannot prove completed cleanup. `SUBMITTED` uses the archived observation clock;
+it does not assert an accepted START timestamp. Unsupported observations are
+reported as runs without exportable evidence rather than assigned a false phase.
+
+The deterministic history keys deduplicate facts, with source `observer_archive`.
+The `stream` attribute contains JSON archive locator and exact fact identity,
+not a CloudWatch stream name. ConsoleMe's audit reader accepts the existing
+`SUBMITTED`, `TERMINATED`, and `COMPLETE` phases and can rebuild its Redis mirror
+from this partition. No `RUN_STARTS` item is manufactured: only the controller's
+accepted START transaction may establish an authoritative run boundary. Older
+runs may have unknown start times and incomplete timelines. Do not use these
+partial histories as complete cleanup-duration or stall-baseline measurements.
