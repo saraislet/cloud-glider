@@ -76,3 +76,22 @@ handler is not a guarantee against every transport or host failure.
 If shutdown interrupts an SDK call before it returns, API timing records report
 INTERRUPTED with the interruption type. They preserve the exception and never
 infer API success, resource absence, or permission to replay the request.
+
+## vCPU quota rejection
+
+A definitive `VcpuLimitExceeded` from a family daemon's `RunInstances`
+settles that child's `SUBMISSION` with the rejection code, run ID, node key
+and client token. The same cycle-fenced transaction moves the launching owner
+to `QUOTA_LIMITED`. The daemon never retries the rejected token. It stops
+handoffs in that family and terminates only its verified self. A restart or
+an ambiguous termination response resumes from the durable owner status.
+This is a branch-local termination without successor continuation proof.
+Normal predecessor retirement still requires verified continuation from its
+own children.
+
+A sibling launch committed for submission before the quota response may
+already be in flight. The daemon lets it finish recording its outcome,
+withholds ownership, and marks the child paths stopped. Cleanup uses the existing
+resource receipt for any accepted launch and continues to block on an
+ambiguous launch. A settled quota rejection needs no instance or resource
+receipt. API throttling retains its retry behavior.

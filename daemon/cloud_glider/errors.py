@@ -1,5 +1,7 @@
 """Shared fail-closed lifecycle errors."""
 
+QUOTA_LIMITED = "QUOTA_LIMITED"
+
 class SafetyViolation(RuntimeError):
     """A terminal identity, ownership, or invariant failure."""
 
