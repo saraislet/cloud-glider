@@ -37,6 +37,7 @@ Examples of `last_result`:
 
 - “Bootstrap submitted. Propagation follows its current setting.”
 - “Start rejected: cleanup is still running or needs attention. Start again after it finishes.”
+- “Start rejected: Inherited live generation limit (max_live_generations) must be 3, or -1 for unlimited binary fan-out”
 - “Request rejected: choose just one switch: start, stop, or cleanup.”
 - “Cleanup complete. Ready for another start.”
 
@@ -46,6 +47,13 @@ Lambda schedules one retry about a minute later. Each completed schedule deletes
 itself; completion or a problem needing attention stops further scheduling.
 There is no idle timer or scheduled bootstrap retry. SUBMITTED means AWS accepted creation, not workload
 health. An emergency hold blocks start.
+
+If START fails configuration validation before acceptance, the Lambda clears
+the switch, advances `command_sequence`, and saves the reason in `last_result`.
+With no active operation, `operation_status` becomes `REJECTED`. The
+`BOOTSTRAP/REQUEST` item stays as it was. Correct the setting and submit a fresh
+START. If the switch remains true and the sequence does not advance, check the
+Lambda log and stream mapping for delivery or state-write errors.
 
 Cleanup waits for in-flight creation, deletes verified stacks through CloudFormation,
 and checks residual resources before resetting. Only the latest cleanup is kept.
