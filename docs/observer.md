@@ -82,6 +82,20 @@ until Stop observer is clicked. Close the Python process
 to stop AWS reads. Scans incur existing DynamoDB read charges; no infrastructure
 or recurring cloud resources are created.
 
+## Run timing
+
+Select a propagation run to see median, P5, P95, and sample counts above the
+generation map. **Creation → ready** uses each instance's observed creation
+and first readiness timestamps. Creation may be approximate when the source
+only retains an early observation. **Generation → generation** uses readiness
+timestamps for each observed parent-child pair within the run. In a fan-out
+run, each child with a recorded ready parent contributes one interval.
+
+The table omits intervals with missing or reversed timestamps. Percentiles
+interpolate between sorted samples. A single sample supplies all three values
+and an empty row shows dashes. In Replay and Simulation, the table reflects
+observations up to the current playback position.
+
 ## Data and fidelity
 
 Both tables are paginated and consistently scanned initially. Existing Streams
