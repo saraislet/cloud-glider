@@ -50,6 +50,7 @@ def render(config, image_policy):
     base = "cloud-glider-sandbox"
     tables = [regional("dynamodb") + "table/" + base + "-" + n for n in ("state", "generations", "audit")]
     state, generations, audit = tables
+    configuration = regional("dynamodb") + "table/" + base + "-configuration"
     bucket = f"{base}-{account}-{region}-artifacts"
     bucket_arn = "arn:aws:s3:::" + bucket
     role_names = {name: base + "-operator-" + suffix for name, suffix in ROLES.items()}
@@ -73,10 +74,13 @@ def render(config, image_policy):
         policies[name]["Statement"].extend(stmts)
     def keys(values):
         return {"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": values}, "Null": {"dynamodb:LeadingKeys": "false"}}
+    for role in ("GliderObserver", "GliderOperator", "GliderRelease", "GliderStateRecovery"):
+        add(role, statement("ReadActiveConfiguration", "dynamodb:GetItem", configuration, keys(["CONFIG"])))
     audit_write = statement("WriteOperationalAudit", ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"], audit,
                             keys(["AUDIT#PROPAGATION", "AUDIT#RELEASE", "AUDIT#RECOVERY"]))
     add("GliderOperator",
         statement("ConfigureAndRequestOperatorActions", ["dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:ConditionCheckItem"], state, keys(["CONTROL", "BOOTSTRAP", "HOLD"])),
+        statement("CheckActiveConfiguration", "dynamodb:ConditionCheckItem", configuration, keys(["CONFIG"])),
         copy.deepcopy(audit_write))
     attrs = ["PK", "SK", "request_id", "token", "settled", "aborted", "instance_id"]
     add("GliderStateRecovery",
@@ -124,6 +128,7 @@ def render(config, image_policy):
         statement("PassFoundationServiceRole", "iam:PassRole", foundation, {"StringEquals": {"iam:PassedToService": "cloudformation.amazonaws.com"}}),
         statement("PublishVersionedArtifacts", ["s3:PutObject", "s3:PutObjectTagging", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"], [bucket_arn + "/" + prefix + "/*" for prefix in ("generation", "bootstrap", "foundation", "deployment", "observer")]),
         statement("CoordinateIdleReleasePins", ["dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"], state, keys(["CONTROL", "BOOTSTRAP", "CURRENT", "HOLD"])),
+        statement("CoordinateApprovedConfiguration", ["dynamodb:UpdateItem", "dynamodb:ConditionCheckItem"], configuration, keys(["CONFIG"])),
         copy.deepcopy(audit_write))
     admin_roles = [iam + "role/" + base + "-*", iam + "role/cloud-glider/" + base + "-*", *role_arns.values()]
     add("GliderSecurityAdmin",

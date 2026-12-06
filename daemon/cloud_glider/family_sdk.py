@@ -6,11 +6,14 @@ import random
 import hashlib
 import json
 from datetime import datetime, timezone
-from .errors import SafetyViolation, TransientFailure
+from .errors import QUOTA_LIMITED, SafetyViolation, TransientFailure
 from .sdk_common import _av, _ddb_item, _item
 from .ec2_sdk import Ec2SdkGateway
 from .timing import family_milestone, span
 from .inherited import child_paths, specification, user_data, validate
+
+
+VCPU_LIMIT_ERROR = "VcpuLimitExceeded"
 
 
 class FamilySdkGateway(Ec2SdkGateway):
@@ -146,6 +149,8 @@ class FamilySdkGateway(Ec2SdkGateway):
         if intent:
             if intent.get("token") != spec["client_token"] or intent.get("request_id") != self.config.request_id:
                 raise SafetyViolation("SUBMISSION_CONFLICT", "child submission identity changed")
+            if intent.get("launch_rejection_code") == VCPU_LIMIT_ERROR:
+                raise TransientFailure("child launch was definitively rejected by the vCPU quota")
             if intent.get("instance_id"):
                 instance = self.describe_instance(intent["instance_id"])
             else:
@@ -185,28 +190,16 @@ class FamilySdkGateway(Ec2SdkGateway):
             self.timed_submissions.add(path)
             family_milestone("launch_submit", path)
         response = self._call("ec2", "run_instances", allow_failure=True, **request)
-        if response.get("_code") == "RequestLimitExceeded":
-            rejection = [{"Update": {"TableName": self.config.generation_table_name,
-                "Key": self.node_key(spec["node_path"], "SUBMISSION"),
-                "UpdateExpression": "SET launch_rejected = :yes",
-                "ConditionExpression": "request_id = :id AND #token = :token AND attribute_not_exists(instance_id)",
-                "ExpressionAttributeNames": {"#token": "token"},
-                "ExpressionAttributeValues": {":id": _av(self.config.request_id), ":token": _av(spec["client_token"]), ":yes": _av(True)}}}]
-            # A concurrent sibling write/control read can cancel this transaction.
-            # Retain the definitive EC2 rejection while retrying only bookkeeping;
-            # never issue another launch until the fenced receipt is durable.
-            for attempt in range(8):
-                try:
-                    self.transact(rejection, bookkeeping=True)
-                    break
-                except TransientFailure as exc:
-                    if attempt == 7:
-                        raise SafetyViolation("LAUNCH_REJECTION_RECEIPT_FAILED",
-                            "explicit launch rejection could not be recorded; preserve parent and reconcile submission") from exc
-                    time.sleep(random.uniform(0.05, min(1.0, 0.05 * 2 ** attempt)))
+        code = response.get("_code")
+        if code == "Client." + VCPU_LIMIT_ERROR:
+            code = VCPU_LIMIT_ERROR
+        if code in ("RequestLimitExceeded", VCPU_LIMIT_ERROR):
+            self.record_launch_rejection(spec, code)
+            if code == VCPU_LIMIT_ERROR:
+                raise TransientFailure("child launch was definitively rejected by the vCPU quota")
             raise TransientFailure("child launch throttled; exact request may retry after backoff")
-        if response.get("_code"):
-            raise TransientFailure("child launch requires reconciliation: " + response["_code"])
+        if code:
+            raise TransientFailure("child launch requires reconciliation: " + code)
         if len(response.get("Instances", [])) != 1:
             raise TransientFailure("ambiguous child launch response")
         family_milestone("launch_return", path, response["Instances"][0].get("InstanceId"))
@@ -214,6 +207,45 @@ class FamilySdkGateway(Ec2SdkGateway):
         self.verify_instance(instance, spec)
         self.record_child(spec, instance)
         return instance["InstanceId"]
+
+    def record_launch_rejection(self, spec, code):
+        submission = {
+            "TableName": self.config.generation_table_name,
+            "Key": self.node_key(spec["node_path"], "SUBMISSION"),
+            "UpdateExpression": "SET launch_rejected = :yes",
+            "ConditionExpression": "request_id = :id AND #token = :token AND attribute_not_exists(instance_id)",
+            "ExpressionAttributeNames": {"#token": "token"},
+            "ExpressionAttributeValues": {":id": _av(self.config.request_id),
+                ":token": _av(spec["client_token"]), ":yes": _av(True)},
+        }
+        operations = [{"Update": submission}]
+        if code == VCPU_LIMIT_ERROR:
+            submission["UpdateExpression"] += ", settled = :yes, launch_rejection_code = :code"
+            submission["ConditionExpression"] += " AND (settled = :no OR launch_rejection_code = :code)"
+            submission["ExpressionAttributeValues"].update({":code": _av(code), ":no": _av(False)})
+            # Fence future launches by this owner in the same transaction that
+            # proves this token created no instance. Either write can be retried.
+            operations.append({"Update": {
+                "TableName": self.config.generation_table_name,
+                "Key": self.node_key(self.config.node_path),
+                "UpdateExpression": "SET #status = :limited",
+                "ConditionExpression": "request_id = :id AND instance_id = :instance AND #owner = :instance "
+                                       "AND configuration_sha256 = :config AND #status IN (:owner, :limited)",
+                "ExpressionAttributeNames": {"#owner": "owner", "#status": "status"},
+                "ExpressionAttributeValues": {":id": _av(self.config.request_id), ":instance": _av(self.instance_id),
+                    ":config": _av(self.configuration_sha256), ":owner": _av("OWNER"), ":limited": _av(QUOTA_LIMITED)},
+            }})
+        # Keep retrying bookkeeping after a conflict or a lost transaction response.
+        # EC2 must never be retried while this receipt is missing.
+        for attempt in range(8):
+            try:
+                self.transact(operations, bookkeeping=True)
+                return
+            except TransientFailure as exc:
+                if attempt == 7:
+                    raise SafetyViolation("LAUNCH_REJECTION_RECEIPT_FAILED",
+                        "explicit launch rejection could not be recorded; preserve parent and reconcile submission") from exc
+                time.sleep(random.uniform(0.05, min(1.0, 0.05 * 2 ** attempt)))
 
     def record_child(self, spec, instance):
         resource = {"PK": "GEN#" + spec["node_path"], "SK": "RESOURCE#" + instance["InstanceId"],
@@ -228,7 +260,8 @@ class FamilySdkGateway(Ec2SdkGateway):
         self.transact([{ "Update": {"TableName": self.config.generation_table_name,
                 "Key": self.node_key(spec["node_path"], "SUBMISSION"),
                 "UpdateExpression": "SET instance_id = :instance, settled = :yes",
-                "ConditionExpression": "request_id = :id AND #token = :token AND (attribute_not_exists(instance_id) OR instance_id = :instance)",
+                "ConditionExpression": "request_id = :id AND #token = :token AND attribute_not_exists(launch_rejection_code) "
+                                       "AND (attribute_not_exists(instance_id) OR instance_id = :instance)",
                 "ExpressionAttributeNames": {"#token": "token"},
                 "ExpressionAttributeValues": {":id": _av(self.config.request_id),
                     ":token": _av(spec["client_token"]), ":instance": _av(instance["InstanceId"]), ":yes": _av(True)}}}], bookkeeping=True)
@@ -473,6 +506,21 @@ class FamilySdkGateway(Ec2SdkGateway):
             raise SafetyViolation("RETIREMENT_NOT_AUTHORIZED", "missing family retirement intent")
         if not self.parent_terminated() or not self.authorize_retirement(node["retirement_children"], time.time(), retiring=True):
             raise TransientFailure("retirement proof changed; preserve parent")
+        self.terminate_instance(self.instance_id)
+
+    def terminate_quota_limited_self(self, node):
+        expected = {"request_id": self.config.request_id, "instance_id": self.instance_id,
+                    "owner": self.instance_id, "configuration_sha256": self.configuration_sha256,
+                    "status": QUOTA_LIMITED}
+        if any(node.get(key) != value for key, value in expected.items()):
+            raise SafetyViolation("QUOTA_TERMINATION_IDENTITY_MISMATCH", "quota-limited owner identity changed")
+        instance = self.describe_instance(self.instance_id)
+        if instance["InstanceId"] != self.instance_id:
+            raise SafetyViolation("QUOTA_TERMINATION_IDENTITY_MISMATCH", "EC2 returned a different instance")
+        self.verify_instance(instance, self.own_spec(), retiring=True)
+        if instance["State"]["Name"] == "shutting-down":
+            return
+        self.transact([self.exact_record_check(self.config.node_path, "NODE", expected)], bookkeeping=True)
         self.terminate_instance(self.instance_id)
 
     def mark_leaf(self):

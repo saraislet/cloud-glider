@@ -13,6 +13,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bootstrap.handler import configuration_table
+from scripts.migrate_configuration import split
+
 
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DEFAULTS_FILE = Path(__file__).resolve().parents[1] / "config" / "runtime-defaults.json"
@@ -136,11 +140,19 @@ def build_transaction(args: argparse.Namespace, *, now: str, event_id: str) -> l
     }
 
     condition = "attribute_not_exists(PK) AND attribute_not_exists(SK)"
-    return [
+    transaction = [
         {"Put": {"TableName": args.table_name, "Item": control, "ConditionExpression": condition}},
         {"Put": {"TableName": args.table_name, "Item": current, "ConditionExpression": condition}},
         {"Put": {"TableName": f"cloud-glider-{args.environment}-audit", "Item": audit, "ConditionExpression": condition}},
     ]
+    if getattr(args, "separate_configuration", False):
+        if control.get("configuration_inheritance") != {"BOOL": True}:
+            raise ValueError("Separate configuration requires inherited EC2 propagation")
+        state, configuration = split(control)
+        transaction[0]["Put"]["Item"] = state
+        transaction.append({"Put": {"TableName": configuration_table(args.table_name),
+                                    "Item": configuration, "ConditionExpression": condition}})
+    return transaction
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -160,6 +172,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--daemon-artifact-version-id", required=True)
     parser.add_argument("--daemon-artifact-sha256", required=True)
     parser.add_argument("--environment", default="sandbox")
+    parser.add_argument("--separate-configuration", action="store_true",
+                        help="Initialize a deployed configuration table with the state records")
     parser.add_argument("--max-generation", type=int, default=defaults["max_generation"])
     parser.add_argument("--max-live-generations", type=int, default=defaults["max_live_generations"],
                         help="Use -1 for unlimited binary fan-out (default: %(default)s)")

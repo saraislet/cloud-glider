@@ -199,3 +199,9 @@ alarms, repeated tokens, and empty pages with continuation tokens stop cleanup.
 This avoids one DeleteAlarms request per instance exhausting CloudWatch's request
 rate limit during fan-out cleanup. Ambiguous or foreign alarms still stop cleanup;
 partial deletion remains safe to resume through the normal operator path.
+
+For family daemon releases with quota rejection receipts, a child
+`SUBMISSION` with `launch_rejection_code=VcpuLimitExceeded` and
+`settled=true` accounts for the rejected token. Its run ID and node key
+identify the attempt. Inspect sibling submissions separately. A sibling
+whose outcome is unknown still requires reconciliation before cleanup.

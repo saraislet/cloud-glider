@@ -17,6 +17,7 @@ class SharedReleaseTests(unittest.TestCase):
             daemon_artifact_version_id='version', smoke_stack_id=f'arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/test/1')
         self.ddb = Mock()
         self.ddb.exceptions = SimpleNamespace(ConditionalCheckFailedException=Conflict)
+        self.ddb.get_item.return_value = {}
 
     def test_all_four_parameters_use_same_image(self):
         result = parameters(validate(self.record))
@@ -44,8 +45,11 @@ class SharedReleaseTests(unittest.TestCase):
     def test_conditional_publication_and_retry(self):
         publish(self.ddb, self.record)
         request = self.ddb.put_item.call_args.kwargs
+        self.assertEqual(request['TableName'], 'cloud-glider-sandbox-audit')
+        self.assertEqual(request['Item']['PK'], {'S': 'AUDIT#RELEASE'})
+        self.assertEqual(request['Item']['SK'], {'S': 'MANIFEST#test-build-1'})
         self.assertEqual(request['ConditionExpression'], 'attribute_not_exists(PK)')
-        self.ddb.get_item.return_value = {'Item': request['Item']}
+        self.ddb.get_item.side_effect = lambda **kw: {'Item': request['Item']} if kw['TableName'].endswith('-audit') else {}
         self.ddb.put_item.side_effect = Conflict
         publish(self.ddb, self.record)
         self.assertTrue(self.ddb.get_item.call_args.kwargs['ConsistentRead'])
@@ -61,3 +65,12 @@ class SharedReleaseTests(unittest.TestCase):
         self.ddb.get_item.return_value = {}
         with self.assertRaisesRegex(ValueError, 'Missing release'):
             resolve(self.ddb, 'test-build-1')
+
+    def test_existing_state_manifest_keeps_its_identity(self):
+        item = {**{k: {'S': v} for k, v in self.record.items()},
+                'PK': {'S': 'RELEASE'}, 'SK': {'S': 'test-build-1'}}
+        self.ddb.get_item.side_effect = lambda **kw: {'Item': item} if kw['TableName'].endswith('-state') else {}
+        self.assertEqual(resolve(self.ddb, 'test-build-1'), self.record)
+        with self.assertRaisesRegex(ValueError, 'already bound'):
+            publish(self.ddb, dict(self.record, daemon_artifact_version_id='other'))
+        self.ddb.put_item.assert_not_called()

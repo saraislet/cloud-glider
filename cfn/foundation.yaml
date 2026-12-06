@@ -127,6 +127,39 @@ Resources:
         - Key: purpose
           Value: control-and-coordination
 
+  ConfigurationTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub 'cloud-glider-${Environment}-configuration'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        RecoveryPeriodInDays: 35
+      SSESpecification:
+        SSEEnabled: false
+      Tags:
+        - Key: project
+          Value: cloud-glider
+        - Key: environment
+          Value: !Ref Environment
+        - Key: owner
+          Value: !Ref Owner
+        - Key: purpose
+          Value: configuration
+
   AuditTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -1625,6 +1658,8 @@ Outputs:
     Value: !Ref OperationalAlertsTopic
   StateTableName:
     Value: !Ref StateTable
+  ConfigurationTableName:
+    Value: !Ref ConfigurationTable
   ArtifactBucketName:
     Value: !Ref ArtifactBucket
   AuditTableName:
