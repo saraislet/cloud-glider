@@ -106,6 +106,12 @@ or recurring cloud resources are created.
 
 ## Run timing
 
+**Selected run launch span** measures from the earliest observed launch to the
+latest observed launch in the highest generation. It updates as launches are
+observed and stays fixed through readiness, draining, and termination.
+Historical recordings may use approximate launch timestamps. The run picker
+shows **Complete** once all observed instances are marked terminated.
+
 Select a propagation run to see median, P5, P95, and sample counts above the
 generation map. **Creation → ready** uses each instance's observed creation
 and first readiness timestamps. Creation may be approximate when the source

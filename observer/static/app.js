@@ -41,7 +41,25 @@ function followNewRun(batch){
  }
  if(newest!==newestLiveRun){newestLiveRun=newest;selectedRun=newest;pinned=hover=null;}
 }
-function runDuration(nodes){let start=Math.min(...nodes.map(x=>Date.parse(x.created_at||x.timestamp)));let completed=nodes.every(x=>x.state==='TERMINATED');let end=completed?Math.max(...nodes.map(x=>Date.parse(x.terminated_at||x.timestamp))):now();return {completed,elapsed:end-start};}
+function runDuration(nodes) {
+ let start = Infinity;
+ let end = -Infinity;
+ let frontier = -1;
+ for (const node of nodes) {
+  if (node.generation > frontier) {
+   frontier = node.generation;
+   end = -Infinity;
+  }
+  const launch = node.creationObserved ? Date.parse(node.created_at) : NaN;
+  if (!Number.isFinite(launch)) continue;
+  start = Math.min(start, launch);
+  if (node.generation === frontier) end = Math.max(end, launch);
+ }
+ return {
+  completed: nodes.every(node => node.state === 'TERMINATED'),
+  elapsed: end - start
+ };
+}
 function observedInterval(start, end) {
  const elapsed = Date.parse(end) - Date.parse(start);
  return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null;
