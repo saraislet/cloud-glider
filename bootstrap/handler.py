@@ -479,6 +479,18 @@ def record_bootstrap_submission(ddb, table, request_id, instance_id, control, la
             ':token': item['client_token'], ':lt': item['launch_template_id'], ':version': item['launch_template_version']})
 
 
+def instances_for_token(ec2, token, *, deadline=None):
+    found = []
+    for page in ec2.get_paginator('describe_instances').paginate(
+            Filters=[{'Name': 'client-token', 'Values': [token]}]):
+        found.extend(i for reservation in page.get('Reservations', []) for i in reservation.get('Instances', []))
+        if len(found) > 1:
+            break
+        if deadline is not None and page.get('NextToken') and time.monotonic() >= deadline:
+            raise TimeoutError('EC2 token pagination exceeded the reconciliation read budget')
+    return found
+
+
 def reconcile_bootstrap(ddb, ec2, table, control, request, env, launch, params):
     marker = read_item(ddb, table, 'LOCK', 'PROVISIONING')
     request_id = request['request_id']['S']
@@ -488,9 +500,7 @@ def reconcile_bootstrap(ddb, ec2, table, control, request, env, launch, params):
         and marker.get('token') == {'S': 'bootstrap-' + request_id}
         and marker.get('client_token') == {'S': launch['ClientToken']},
         'Ambiguous bootstrap marker; operator inspection required')
-    instances = [i for page in ec2.get_paginator('describe_instances').paginate(
-        Filters=[{'Name': 'client-token', 'Values': [launch['ClientToken']]}])
-        for r in page.get('Reservations', []) for i in r.get('Instances', [])]
+    instances = instances_for_token(ec2, launch['ClientToken'])
     require(len(instances) == 1, 'Ambiguous bootstrap submission; operator inspection required')
     instance = instances[0]
     verify_root(instance, launch, control, params)
@@ -611,17 +621,22 @@ def read_item(ddb, table, pk, sk):
     return ddb.get_item(TableName=table, Key=key(pk, sk), ConsistentRead=True).get('Item', {})
 
 
-def cleanup_update(ddb, table, request_id, assignments, *, expected=None):
-    names = {f'#f{i}': field for i, field in enumerate(assignments)}
-    values = {f':v{i}': value for i, value in enumerate(assignments.values())}
+def cleanup_update(ddb, table, request_id, assignments, *, expected=None, reconcile_fence=None):
+    names = {f'#set{i}': field for i, field in enumerate(assignments)}
+    values = {f':set{i}': value for i, value in enumerate(assignments.values())}
     values[':id'] = {'S': request_id}
     condition = 'request_id = :id'
     if expected is not None:
         names['#cs'] = 'cleanup_status'
         values[':expected'] = {'S': expected}
         condition += ' AND #cs = :expected'
+    if reconcile_fence is not None:
+        guard = cleanup_reconcile_fence(reconcile_fence)
+        condition += ' AND ' + guard['ConditionExpression']
+        names.update(guard['ExpressionAttributeNames'])
+        values.update(guard['ExpressionAttributeValues'])
     ddb.update_item(TableName=table, Key=key('BOOTSTRAP', 'REQUEST'),
-        UpdateExpression='SET ' + ', '.join(f'#f{i} = :v{i}' for i in range(len(assignments))),
+        UpdateExpression='SET ' + ', '.join(f'#set{i} = :set{i}' for i in range(len(assignments))),
         ConditionExpression=condition, ExpressionAttributeNames=names, ExpressionAttributeValues=values)
 
 
@@ -699,6 +714,16 @@ def recorded_instance(ec2, instance_id, record, control, request_id):
     return exact[0]
 
 
+TERMINATION_RECEIPT_FIELDS = ('termination_confirmed', 'termination_observed_at', 'termination_evidence_sha256')
+
+
+def cleanup_termination_receipt(instance):
+    proof = json.dumps(instance, sort_keys=True, default=str, separators=(',', ':'))
+    return {'termination_confirmed': {'BOOL': True},
+        'termination_observed_at': {'S': datetime.now(timezone.utc).isoformat()},
+        'termination_evidence_sha256': {'S': hashlib.sha256(proof.encode()).hexdigest()}}
+
+
 def record_cleanup_termination(ddb, env, request_id, record, instance):
     """Persist verified physical termination before EC2 forgets the instance."""
     require(instance['State']['Name'] == 'terminated', 'Termination is not confirmed')
@@ -707,10 +732,7 @@ def record_cleanup_termination(ddb, env, request_id, record, instance):
             and re.fullmatch('[a-f0-9]{64}', record.get('termination_evidence_sha256', {}).get('S', ''))):
         return
     request = cleanup_guard(ddb, env['STATE_TABLE'], request_id)
-    proof = json.dumps(instance, sort_keys=True, default=str, separators=(',', ':'))
-    updated = {**record, 'termination_confirmed': {'BOOL': True},
-        'termination_observed_at': {'S': datetime.now(timezone.utc).isoformat()},
-        'termination_evidence_sha256': {'S': hashlib.sha256(proof.encode()).hexdigest()}}
+    updated = {**record, **cleanup_termination_receipt(instance)}
     # Put with an exact precondition uses the existing inventory permissions and
     # cannot recreate deleted inventory or overwrite concurrent daemon evidence.
     ddb.transact_write_items(TransactItems=[
@@ -766,7 +788,7 @@ def complete_cleanup(ddb, table, control, current, request, env):
         'cleanup_completed_at': {'N': str(int(time.time()))}}
     if not isinstance(control, SplitControl) or control.configuration:
         ready.update(approval_reference(control))
-    for field in ('cleanup_retry_token', 'cleanup_retry_at', 'cleanup_retry_sequence',
+    for field in ('cleanup_retry_token', 'cleanup_retry_at', 'cleanup_retry_sequence', 'cleanup_reconciled_submissions',
                   'cycle_control', 'cycle_configuration_sha256', 'initial_propagation_enabled'):
         ready.pop(field, None)
     if 'control_revision' in ready:
@@ -848,6 +870,168 @@ def cleanup_status_alarms(alarms, resources, instance_ids, environment, guard):
         alarms.delete_alarms(AlarmNames=verified[offset:offset + 100])
 
 
+def cleanup_reconcile_fence(request):
+    guard = exact_condition(request)
+    if 'cleanup_reconciled_submissions' not in request:
+        guard['ConditionExpression'] += ' AND attribute_not_exists(cleanup_reconciled_submissions)'
+    return guard
+
+
+def cleanup_submission(ddb, ec2, env, control, request, states, submission, marker=None, *, root=False, deadline=None):
+    """Resolve one token against EC2 and conditionally write its cleanup inventory."""
+    path = submission['PK']['S'].removeprefix('GEN#')
+    token = submission.get('token', {}).get('S', '')
+    request_id = request['request_id']['S']
+    table, generations = env['STATE_TABLE'], env['GENERATION_TABLE']
+    if not token or not re.fullmatch(r'r[01]*|[0-9]{6}', path):
+        return 'missing or invalid submission identity'
+    if submission.get('request_id') != request['request_id']:
+        return 'submission belongs to another run'
+    if any(item['SK'] == {'S': 'SUBMISSION'} and item['PK'] != submission['PK']
+                        and item.get('token') == {'S': token} for item in states):
+        return 'client token is shared by multiple submissions'
+
+    try:
+        instances = instances_for_token(ec2, token, deadline=deadline)
+    except Exception as exc:
+        code = getattr(exc, 'response', {}).get('Error', {}).get('Code', type(exc).__name__)
+        return f'EC2 lookup failed ({code})'
+    if len(instances) > 1:
+        return 'multiple EC2 instances returned for client token'
+
+    resources = [item for item in states if item['SK']['S'].startswith('RESOURCE#')
+                 and (item['PK'] == submission['PK'] or item.get('client_token') == {'S': token})]
+    recorded_id = (request if root else submission).get('instance_id')
+    quota_rejected = submission.get('launch_rejection_code') == {'S': 'VcpuLimitExceeded'}
+    rejected = submission.get('launch_rejected') == {'BOOL': True} and (
+        quota_rejected or 'launch_rejection_code' not in submission)
+    operations = []
+    updated_request = dict(request)
+    settled = {**submission, 'settled': {'BOOL': True}}
+    if instances:
+        instance = instances[0]
+        instance_id = instance.get('InstanceId', '')
+        tag_items = instance.get('Tags', [])
+        tags = {tag['Key']: tag['Value'] for tag in tag_items}
+        expected_tags = {'project': 'cloud-glider', 'environment': env['ENVIRONMENT'],
+            'purpose': 'generation-compute', 'propagation-backend': 'ec2',
+            'bootstrap-request-id': request_id,
+            'aws:ec2launchtemplate:id': control['launch_template_id']['S'],
+            'aws:ec2launchtemplate:version': control['launch_template_version']['S']}
+        expected_tags['node-path' if path.startswith('r') else 'generation'] = path
+        if (instance.get('ClientToken') != token or not re.fullmatch('i-[0-9a-f]{17}', instance_id)
+                or len(tags) != len(tag_items) or 'aws:cloudformation:stack-id' in tags
+                or any(tags.get(name) != value for name, value in expected_tags.items())
+                or instance.get('State', {}).get('Name') not in
+                ('pending', 'running', 'stopping', 'stopped', 'shutting-down', 'terminated')):
+            return 'EC2 identity or pinned launch template conflicts with submission'
+        if quota_rejected or rejected or (recorded_id is not None and recorded_id != {'S': instance_id}):
+            return 'EC2 instance conflicts with recorded submission outcome'
+
+        inventory = {**key('GEN#' + path, 'RESOURCE#' + instance_id),
+            'request_id': request['request_id'], 'instance_id': {'S': instance_id},
+            'client_token': {'S': token}, 'launch_template_id': control['launch_template_id'],
+            'launch_template_version': control['launch_template_version']}
+        inventory_guard = {'ConditionExpression': 'attribute_not_exists(PK)'}
+        if resources:
+            if len(resources) != 1 or any(resources[0].get(k) != v for k, v in inventory.items()):
+                return 'EC2 instance conflicts with existing inventory'
+            inventory = resources[0].copy()
+            inventory_guard = exact_condition(inventory)
+            # A concurrent termination receipt must survive a stale inventory write.
+            for field in TERMINATION_RECEIPT_FIELDS:
+                if field not in inventory:
+                    inventory_guard['ConditionExpression'] += f' AND attribute_not_exists({field})'
+        if instance['State']['Name'] == 'terminated':
+            inventory.update(cleanup_termination_receipt(instance))
+        volumes = {value['S'] for value in request.get('cleanup_volume_ids', {}).get('L', [])}
+        volumes.update(mapping['Ebs']['VolumeId'] for mapping in instance.get('BlockDeviceMappings', [])
+                       if 'Ebs' in mapping)
+        if volumes:
+            updated_request['cleanup_volume_ids'] = {'L': [{'S': volume} for volume in sorted(volumes)]}
+        operations.append({'Put': {'TableName': generations, 'Item': inventory, **inventory_guard}})
+        settled['instance_id'] = inventory['instance_id']
+        if root:
+            updated_request.update(status={'S': 'SUBMITTED'}, instance_id=inventory['instance_id'])
+    elif rejected and not recorded_id and not resources:
+        # The writer clears the throttle receipt before admitting another attempt.
+        # Cleanup has closed that gate; quota receipts are terminal for this token.
+        settled['aborted'] = {'BOOL': True}
+    else:
+        return 'no EC2 instance or definitive rejection accounts for the client token'
+
+    # Advance the fence even for an abort, so an overlapping delivery with stale
+    # evidence cannot publish NEEDS_ATTENTION after this transaction commits.
+    count = int(request.get('cleanup_reconciled_submissions', {'N': '0'})['N'])
+    updated_request['cleanup_reconciled_submissions'] = {'N': str(count + 1)}
+    operations.append({'Put': {'TableName': table, 'Item': updated_request,
+                               **cleanup_reconcile_fence(request)}})
+    if not root:
+        submission_guard = exact_condition(submission)
+        for field in ('instance_id', 'launch_rejected', 'launch_rejection_code', 'aborted'):
+            if field not in submission:
+                submission_guard['ConditionExpression'] += f' AND attribute_not_exists({field})'
+        operations.append({'Put': {'TableName': generations, 'Item': settled, **submission_guard}})
+    if marker:
+        operations.append({'Delete': {'TableName': table, 'Key': key('LOCK', 'PROVISIONING'),
+                                      **exact_condition(marker)}})
+    if not command_transaction(ddb, operations):
+        return 'submission or cleanup fence changed during reconciliation'
+    request.update(updated_request)
+    return None
+
+
+def reconcile_cleanup_submissions(ddb, ec2, env, control, request, states, marker):
+    problems = []
+    # Leave time in the 60-second Lambda to publish feedback and schedule another
+    # delivery even when an EC2 call uses its full SDK timeout.
+    read_deadline = time.monotonic() + 20
+
+    def reconcile(submission, marker=None, *, root=False):
+        path = submission['PK']['S'].removeprefix('GEN#')
+        token = submission.get('token', {}).get('S', '')
+        if time.monotonic() >= read_deadline:
+            problems.append((path, token, 'reconciliation read budget exhausted'))
+            return False
+        reason = cleanup_submission(ddb, ec2, env, control, request, states, submission, marker,
+                                    root=root, deadline=read_deadline)
+        if reason:
+            problems.append((path, token, reason))
+        return True
+
+    submissions = [item for item in states if item['SK'] == {'S': 'SUBMISSION'}]
+    if marker:
+        path = 'r' if control.get('configuration_inheritance') == {'BOOL': True} else '000000'
+        root = marker.get('token') == {'S': 'bootstrap-' + request['request_id']['S']}
+        token = marker.get('client_token' if root else 'token', {}).get('S', '')
+        matches = [item for item in submissions if item.get('token') == {'S': token}
+                   and item.get('specification_sha256') == marker.get('specification_sha256')]
+        if marker.get('request_id') != request['request_id']:
+            problems.append((path if root else '?', token, 'provisioning marker belongs to another run'))
+        elif root and request.get('status', {}).get('S') in ('CREATING', 'SUBMITTED'):
+            submission = {**key('GEN#' + path, 'SUBMISSION'), 'request_id': request['request_id'],
+                          'token': {'S': token}}
+            reconcile(submission, marker, root=True)
+        elif not root and len(matches) == 1 and marker.get('specification_sha256'):
+            submission = matches[0]
+            submissions.remove(submission)
+            reconcile(submission, marker)
+        else:
+            problems.append((path if root else '?', token, 'provisioning marker did not settle or match a submission'))
+    elif request.get('status') == {'S': 'CREATING'}:
+        path = 'r' if control.get('configuration_inheritance') == {'BOOL': True} else '000000'
+        problems.append((path, '', 'Unsettled bootstrap claim requires inspection (missing provisioning marker)'))
+
+    for submission in submissions:
+        quota_receipt = submission.get('launch_rejection_code') == {'S': 'VcpuLimitExceeded'}
+        if submission.get('settled') != {'BOOL': False} and not (
+                quota_receipt and submission.get('aborted') != {'BOOL': True}):
+            continue
+        if not reconcile(submission):
+            break
+    return problems
+
+
 def cleanup_step(event_request, ddb, ec2, env):
     table = env['STATE_TABLE']
     control, current, hold, request = snapshot(ddb, table)
@@ -868,24 +1052,26 @@ def cleanup_step(event_request, ddb, ec2, env):
         require('propagation_enabled' not in control, 'Legacy CONTROL requires migration')
         require(control.get('environment') == {'S': env['ENVIRONMENT']}, 'Cleanup environment mismatch')
         require(control.get('generation_table_name') == {'S': env['GENERATION_TABLE']}, 'Generation table requires migration')
-        if read_item(ddb, table, 'LOCK', 'PROVISIONING'):
-            require(int(time.time()) - int(request['cleanup_started_at']['N']) < 180,
-                    'Provisioning marker did not settle; inspect before cleanup')
-            return
-        require(int(time.time()) - int(request['cleanup_started_at']['N']) < 1800, 'Cleanup exceeded 30 minutes; inspect')
-        request = cleanup_guard(ddb, table, request_id)
-        require(request.get('status') != {'S': 'CREATING'}, 'Unsettled bootstrap claim requires inspection')
+        require(cleanup_active(request, request_id)
+                and request.get('propagation_enabled') == {'BOOL': False}
+                and request.get('bootstrap_requested') == {'BOOL': False}, 'Cleanup gates changed')
+        elapsed = int(time.time()) - int(request['cleanup_started_at']['N'])
         # Legacy stack-owned cycles require offline operator migration.
         require(not any(k in request or k in current for k in ('stack_id',)), 'Legacy stack inventory requires offline cleanup')
         require(current.get('status', {}).get('S') in ('UNINITIALIZED', 'CURRENT'), 'Missing or invalid CURRENT')
         require('request_id' not in current or current['request_id'] == {'S': request_id}, 'CURRENT belongs to another cycle')
         require(control.get('propagation_backend') == {'S': 'ec2'}, 'Cleanup requires EC2 backend')
         states = generation_state(ddb, env['GENERATION_TABLE'], request_id)
-        if any(item.get('SK') == {'S': 'SUBMISSION'} and item.get('settled') == {'BOOL': False} for item in states):
-            require(int(time.time()) - int(request['cleanup_started_at']['N']) < 180,
-                    'Unsettled EC2 submission requires inspection')
-            return
         require(not any('stack_id' in item for item in states), 'Legacy stack inventory requires offline cleanup')
+        marker = read_item(ddb, table, 'LOCK', 'PROVISIONING')
+        problems = reconcile_cleanup_submissions(ddb, ec2, env, control, request, states, marker)
+        if problems:
+            require(elapsed < 180, 'Unsettled EC2 submissions: ' + '; '.join(
+                f'node {path}, token {token or "(missing)"}: {reason}' for path, token, reason in problems))
+            return
+        require(elapsed < 1800, 'Cleanup exceeded 30 minutes; inspect')
+        request = cleanup_guard(ddb, table, request_id)
+        states = generation_state(ddb, env['GENERATION_TABLE'], request_id)
         resources = {item['instance_id']['S']: item for item in states if 'instance_id' in item
                      and item.get('SK', {}).get('S', '').startswith('RESOURCE#')}
         direct_ids = set(resources) | {v['S'] for v in request.get('cleanup_instance_ids', {}).get('L', [])}
@@ -904,6 +1090,7 @@ def cleanup_step(event_request, ddb, ec2, env):
             'cleanup_status': {'S': 'DELETING' if direct_ids else 'VERIFYING'},
             'cleanup_instance_ids': {'L': [{'S': value} for value in sorted(direct_ids)]},
             'cleanup_volume_ids': {'L': [{'S': value} for value in sorted(volumes)]}}, expected=request['cleanup_status']['S'])
+        request = cleanup_guard(ddb, table, request_id)
         direct_pending = False
         for instance_id in sorted(direct_ids):
             cleanup_guard(ddb, table, request_id)
@@ -932,10 +1119,18 @@ def cleanup_step(event_request, ddb, ec2, env):
         complete_cleanup(ddb, table, control, current, request, env)
     except Exception as exc:
         # Keep all gates closed and retain identifiers for operator inspection.
-        cleanup_update(ddb, table, request_id, {'cleanup_status': {'S': 'NEEDS_ATTENTION'},
+        attention = {'cleanup_status': {'S': 'NEEDS_ATTENTION'},
             'cleanup_requested': {'BOOL': True}, 'propagation_enabled': {'BOOL': False},
-            'bootstrap_requested': {'BOOL': False}, 'cleanup_error': {'S': str(exc)[:1000]}})
+            'bootstrap_requested': {'BOOL': False}, 'cleanup_error': {'S': str(exc)[:1000]}}
+        try:
+            cleanup_update(ddb, table, request_id, attention, reconcile_fence=request)
+        except Exception as conflict:
+            if (getattr(conflict, 'response', {}).get('Error', {}).get('Code') == 'ConditionalCheckFailedException'
+                    or str(conflict) == 'conditional conflict'):
+                return
+            raise
         raise
+
 
 
 def is_cleanup_trigger(record):

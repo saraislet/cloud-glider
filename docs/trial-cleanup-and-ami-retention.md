@@ -200,8 +200,16 @@ This avoids one DeleteAlarms request per instance exhausting CloudWatch's reques
 rate limit during fan-out cleanup. Ambiguous or foreign alarms still stop cleanup;
 partial deletion remains safe to resume through the normal operator path.
 
-For family daemon releases with quota rejection receipts, a child
-`SUBMISSION` with `launch_rejection_code=VcpuLimitExceeded` and
-`settled=true` accounts for the rejected token. Its run ID and node key
-identify the attempt. Inspect sibling submissions separately. A sibling
-whose outcome is unknown still requires reconciliation before cleanup.
+After closing both launch gates, cleanup looks up unresolved submissions by EC2
+client token. It checks the run, node, environment, and pinned launch template.
+One exact match is recorded in inventory in the same conditional transaction
+that settles the submission. A durable `VcpuLimitExceeded` receipt on the
+same run, node and token is marked aborted when EC2 and inventory show no
+conflicting instance. Cleanup checks sibling tokens separately.
+
+Cleanup retries missing or conflicting evidence on its existing one-minute
+schedule. After the three-minute reconciliation window it reports the blocking
+node, token, and reason in `NEEDS_ATTENTION` and keeps the gates closed.
+An empty EC2 result alone leaves the submission unresolved. Cleanup never
+replays a launch. For older runs such as run 54, a rejection recorded only in
+CloudTrail still requires operator reconciliation before cleanup can continue.
