@@ -72,4 +72,5 @@ locks and cleanup schedules are absent. The request is READY/COMPLETE with propa
 disabled and `max_generation=9` retained. Supported stop refreshed stale controller
 DELETING feedback after cleanup reached READY, without manual state correction.
 Release pins were reverified. See [measured averages](performance-log.md#2026-10-05-durable-timing-diagnostic-run)
-and the retained diagnostic receipt (kept outside this public source tree).
+and the [machine-readable timing summary](evidence/2026-10-05-durable-timing-summary.json).
+The detailed diagnostic receipt is retained outside this public source tree.
