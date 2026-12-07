@@ -1,9 +1,12 @@
+import base64
 import copy
 import json
 import unittest
 from unittest.mock import patch
 
 import test_cleanup
+import test_bootstrap
+import test_ec2_bootstrap
 import test_operator_controls
 
 
@@ -60,6 +63,24 @@ class FamilyBootstrapTests(unittest.TestCase):
         self.assertEqual(fixture.request['cycle_control']['M']['max_live_generations'], {"N": "-1"})
         self.assertNotEqual(envelope['sha256'], chain['sha256'])
         self.assertEqual(envelope['sha256'], fixture.request['cycle_configuration_sha256']['S'])
+
+    def test_native_root_uses_pinned_inherited_configuration(self):
+        fixture = test_ec2_bootstrap.Ec2BootstrapTests()
+        fixture.setUp()
+        config = test_bootstrap.bootstrap.startup_config(base64.b64decode(fixture.data["UserData"]).decode())
+        fixture.data["UserData"] = base64.b64encode(json.dumps({"schema_version": "go-bootstrap-v1", "config": config}).encode()).decode()
+        params = dict(fixture.params, Environment="sandbox", Owner="operator",
+                      CycleConfiguration=json.dumps({"settings": {"max_generation": 9}, "sha256": "c" * 64}),
+                      ConfigurationSha256="c" * 64)
+        first = test_bootstrap.bootstrap.root_launch(fixture.control, params, "1", fixture.data)
+        self.assertEqual(first, test_bootstrap.bootstrap.root_launch(fixture.control, params, "1", fixture.data))
+        self.assertEqual(first["LaunchTemplate"]["Version"], "1")
+        payload = json.loads(first["UserData"])
+        self.assertEqual(payload["schema_version"], "go-bootstrap-v1")
+        self.assertEqual(payload["config"]["inherited_configuration"], json.loads(params["CycleConfiguration"]))
+        del params["CycleConfiguration"]
+        with self.assertRaisesRegex(RuntimeError, "requires inherited configuration"):
+            test_bootstrap.bootstrap.root_launch(fixture.control, params, "1", fixture.data)
 
     def test_binary_requires_inherited_ec2_and_valid_depth(self):
         fixture = self.fixture()

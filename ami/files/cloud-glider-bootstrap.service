@@ -1,0 +1,22 @@
+[Unit]
+Description=Cloud Glider native configuration bootstrap
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cloud-glider/bin/cloud-glider-boot --bootstrap
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=15
+User=root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/cloud-glider /var/lib/cloud-glider
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

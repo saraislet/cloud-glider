@@ -805,3 +805,132 @@ Private evidence is retained in `.artifacts/propagation-timing/20261201T060802Z/
 records, strict receipt validation, independent inventory/samples, Observer
 backup and instance coverage, cleanup receipt and post-cleanup release gate.
 The raw records and resource identities are intentionally excluded from source.
+
+## Cycle 36 — Python-free Go AMI vs. cycle 34
+
+Cycle 36 ran a single-successor chain from generation 0 to 9 on the ARM64
+Ubuntu 24.04 candidate `ami-07abab5c69fddc685`, numeric launch-template version
+24, and source `4e33678ffba65eb717f86b5d17218cb5f40a1cff`. Cycle 34 used the
+Python Ubuntu Minimal AMI `ami-046478882f6d7c538`, version 22, and source
+`238327d072f65c195a22f6db72ee82b063120481`. The Go release incorporates the
+intervening bootstrap controller changes. Both trials use the same ten-node
+single-successor topology. These observations compare complete AMI releases.
+
+| Interval | Samples per trial | Cycle 34 Python median (s) | Cycle 36 Go median (s) |
+| --- | ---: | ---: | ---: |
+| Instance boot to daemon entry | 10 | 13.100 | 7.335 |
+| User-data entry to daemon entry | 10 | 3.395 | 0.275 |
+| Daemon entry to readiness publication | 10 | 2.202 | 0.470 |
+| Child launch submission to ready | 9 | 29.029 | 21.514 |
+| Child launch submission to accepted handoff | 9 | 29.922 | 22.600 |
+| Child launch API submission to return | 9 | 1.170 | 1.153 |
+| Baked image verification in user data | 10 | 0.0162 | 0.0907 |
+| Baked image verification before daemon service start | 10 | 0.0051 | 0.0373 |
+
+Root launch submission to generation 9 accepted handoff fell from **305.155 s**
+to **248.592 s**, a **56.563 s (18.5%)** reduction. Both endpoints were recorded
+by the production bootstrap and handoff paths. Cycle 36's START to root
+submission took **56.125 s**, which precedes the AMI measurement. The
+invocation that handled START began **53.706 s** after the command. Cycle 37
+below compares the rerun against cycle 36 and the recovered cycle 34 START
+timing.
+
+Daemon entry is the application entry marker, before SDK initialization.
+Instance uptime supplies the boot-relative measurements. Several launch and
+readiness intervals rely on UTC clocks on different hosts with no independent
+error bound. Child submission to acceptance uses the predecessor's clock.
+The Go verifier hashes the native executables and archive, so the verifier
+timings compare different manifest contents. SDK construction also covers
+different work in each runtime. This initial comparison used one cycle per
+release. Kernel, init, SDK, and telemetry changed together, limiting attribution
+to any single component.
+
+Both timing collections validated all ten independently inventoried instances,
+with **19,125 Python** and **4,007 Go** timing records and ten completion
+receipts per trial. Cycle 36 recorded ten readiness milestones, nine accepted
+handoffs, and one terminal leaf. The observer sampled a peak of three live
+instances across 33 captures (median cadence 9.51 s). The isolated cold smoke
+verified native ARM64 execution, no Python or cloud-init, and 1,154,744,320
+bytes free on the 2 GiB root.
+
+Private evidence is retained under `.artifacts/python-baseline/`,
+`.artifacts/pure-go-trial/`, `.artifacts/ami/`, and
+`.artifacts/sandbox-release/20261204T205302Z-f5be23e8/` in the candidate
+worktree. The raw records and trial resource identities are excluded from
+source.
+
+Cycle 36 cleanup confirmed all ten instances terminated and all ten volumes,
+network interfaces, and alarms absent. Generation state and the provisioning
+lock were absent. The sandbox returned to READY with propagation disabled and
+the listener enabled. The post-cleanup release verifier passed on launch-template
+version 24. CloudFormation preserved the explicit smoke PASS; EC2 did not return
+serial console output for the isolated smoke instance.
+
+## Cycle 37 — Go AMI rerun with the stream listener already enabled
+
+Cycle 37 reused the Python-free Go AMI, launch-template version 24, and the
+single-successor chain from generation 0 through 9 from cycle 36. The stream
+listener stayed enabled between the two runs. Cycle 37 completed all nine
+handoffs. The root-launch-to-final-handoff interval was **232.635 s**, down
+**15.957 s (6.4%)** from Go cycle 36 and **72.520 s (23.8%)** from Python
+cycle 34.
+
+| Root launch or chain interval | Cycle 34 Python (s) | Cycle 36 Go (s) | Cycle 37 Go (s) |
+| --- | ---: | ---: | ---: |
+| START to Lambda handler for the START record | ~0.865 | 53.706 | 0.482 |
+| Handler entry to root launch submission | 1.626 | 2.420 | 10.689 |
+| START to root launch submission | ~2.492 | 56.125 | 11.171 |
+| Root EC2 RunInstances call | 1.319 | 1.208 | 1.459 |
+| Root launch submission to daemon ready | 36.641 | 32.449 | 37.704 |
+| START to root daemon ready | ~39.132 | 88.574 | 48.875 |
+| Root launch submission to final accepted handoff | 305.155 | 248.592 | 232.635 |
+| START to final accepted handoff | ~307.647 | 304.717 | 243.806 |
+
+Cycle 34's START time was recovered by matching the CONTROL stream event in
+Observer to the Lambda invocation that handled it. That timestamp has
+whole-second resolution. The Go START timestamps were recorded by the operator
+helper immediately before submission. Intervals across the operator, Lambda,
+and EC2 use UTC timestamps with no independently measured clock error bound.
+
+Cycle 36 submitted START 26.46 s after CloudFormation restored the listener.
+The Lambda handled two older records before START, including a first
+invocation that spent 8.59 s in the handler. Lambda's maximum stream record
+age in the launch minute was 87.00 s, versus 6.61 s in cycle 37. Both minutes
+recorded seven throttles at the function level. The older records and higher
+record age point to stream catch-up after the listener update. The metrics
+cannot attribute a particular throttle to START. Cycle 37 checked delivery
+with the listener already enabled. AWS documents that stream polling can take
+several minutes to resume after a listener update. [AWS Lambda and DynamoDB
+Streams](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html)
+
+The bootstrap Lambda uses Python for both AMIs. Cycle 37's START was the
+environment's first invocation and included 8.27 s of SDK imports and initial
+client setup. In cycle 34, an earlier rejected START incurred 8.85 s of
+equivalent setup. The successful START was the fourth invocation and reused
+the clients.
+
+| Interval | Samples | Cycle 37 median (s) | Range (s) |
+| --- | ---: | ---: | ---: |
+| Instance boot to daemon entry | 10 | 6.915 | 3.210–13.150 |
+| User-data entry to daemon entry | 10 | 0.295 | 0.190–1.830 |
+| Daemon entry to readiness publication | 10 | 0.427 | 0.403–0.520 |
+| Child launch submission to ready | 9 | 18.898 | 15.849–25.539 |
+| Child launch submission to accepted handoff | 9 | 20.187 | 16.697–25.477 |
+| Child launch API submission to return | 9 | 1.130 | 1.094–1.242 |
+| Baked image verification in user data | 10 | 0.0846 | 0.0629–1.5647 |
+| Baked image verification before daemon service start | 10 | 0.0361 | 0.0316–0.0393 |
+
+All ten timing receipts validated against independent instance inventory, with
+**3,797 timing records**. Cleanup verified termination of the ten trial
+instances and removal of their ten volumes, interfaces, and alarms. Generation
+state and the provisioning lock were absent. The lifecycle advanced to request
+38 with propagation disabled and launch-template version 24 retained. A
+separate Alpine builder remained active, so the cleanup verification was
+scoped to cycle 37.
+
+Private evidence is retained under `.artifacts/go-bootstrap-rerun/`. The
+`trial/` subdirectory contains the raw timing records, independent inventory,
+clock correlations, timing summaries, and cleanup receipt. The parent
+directory contains the listener change history and the two Lambda metric
+captures. These are individual benchmark runs and do not estimate long-term
+timing variance.
