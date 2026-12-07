@@ -26,6 +26,28 @@ class TimingExportTests(unittest.TestCase):
         digest=hashlib.sha256()
         for r in records: digest.update(json.dumps(r,sort_keys=True,separators=(',',':')).encode()+b'\n'); self.assertNotIn('parameters',r); self.assertNotIn('exception',r)
         self.assertEqual(marker['sha256'],digest.hexdigest())
+    def test_two_read_workers_preserve_receipt_sequences_and_digest(self):
+        sink = Sink()
+        export = Exporter(sink, 'group', 'stream', {}, interval=.001)
+        barrier = threading.Barrier(2, timeout=2)
+        def worker():
+            barrier.wait()
+            for _ in range(100):
+                export.enqueue({'event': 'api_timing', 'operation': 'describe_instances'})
+        workers = [threading.Thread(target=worker) for _ in range(2)]
+        for worker_thread in workers: worker_thread.start()
+        for worker_thread in workers: worker_thread.join(2)
+        self.assertTrue(all(not t.is_alive() for t in workers))
+        self.assertTrue(export.close(1))
+        records, marker = sink.records[:-1], sink.records[-1]
+        self.assertEqual([r['sequence'] for r in records], list(range(1, 201)))
+        self.assertEqual(marker['accepted'], 200)
+        self.assertTrue(marker['complete'])
+        digest = hashlib.sha256()
+        for record in records:
+            digest.update(json.dumps(record, sort_keys=True, separators=(',', ':')).encode() + b'\n')
+        self.assertEqual(marker['sha256'], digest.hexdigest())
+
     def test_hung_sink_bounds_enqueue_memory_and_shutdown(self):
         release=threading.Event()
         class Hung(Sink):
@@ -42,6 +64,47 @@ class TimingExportTests(unittest.TestCase):
                     if response is None: raise OSError('do not expose credentials')
                     return response
             sink=Failed(); export=Exporter(sink,'group','stream',{},interval=.001); export.enqueue({'event':'phase_timing'}); self.assertTrue(export.close(1)); self.assertGreater(export.errors,0); self.assertEqual(export.uploaded,0)
+    def test_transient_upload_is_retried_without_losing_records(self):
+        class Transient(Sink):
+            attempts = 0
+            def put_log_events(self, **kwargs):
+                self.attempts += 1
+                if self.attempts == 1: raise OSError("temporary transport error")
+                return super().put_log_events(**kwargs)
+        sink = Transient()
+        export = Exporter(sink, 'group', 'stream', {}, interval=.001)
+        export.enqueue({'event': 'phase_timing', 'phase': 'instance_identity_validation',
+                        'ec2_state': 'shutting-down', 'mismatch_fields': 'subnet_id instance_profile',
+                        'inspected_instance_id': 'i-parent', 'retiring': True})
+        self.assertTrue(export.close(2))
+        self.assertTrue(sink.records[-1]['complete'])
+        self.assertEqual(sink.records[-1]['upload_retries'], 1)
+        self.assertEqual(sink.records[0]['mismatch_fields'], 'subnet_id instance_profile')
+        self.assertEqual(sink.records[0]['inspected_instance_id'], 'i-parent')
+
+    def test_milestones_survive_close_and_count_loss_while_sink_blocks(self):
+        release = threading.Event()
+
+        class BlockedSink(Sink):
+            def create_log_stream(self, **kwargs):
+                release.wait(2)
+
+        sink = BlockedSink()
+        exporter = Exporter(sink, "group", "stream", {}, interval=.001)
+        record = dict(event="family_milestone", phase="accept", node_path="r01",
+                      subject_instance_id="i-child", timestamp=123.0)
+        try:
+            for _ in range(512):
+                exporter.milestone(record)
+            self.assertEqual(exporter.milestones.qsize(), 16)
+        finally:
+            release.set()
+        self.assertTrue(exporter.close(1))
+        self.assertEqual(sink.records[-1]["dropped"], 496)
+        self.assertEqual(sink.records[-1]["uploaded"], 16)
+        self.assertFalse(sink.records[-1]["complete"])
+        self.assertEqual(sink.records[0]["node_path"], "r01")
+
     def test_unknown_record_and_oversize_fields_are_not_exported(self):
         self.assertIsNone(sanitize({'event':'terminal_error','reason':'secret'}))
         self.assertNotIn('phase',sanitize({'event':'boot_timing','phase':'a'*1000}))

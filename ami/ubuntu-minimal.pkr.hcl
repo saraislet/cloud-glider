@@ -9,6 +9,11 @@ packer {
   }
 }
 
+variable "build_label" {
+  type = string
+  default = "cloud-glider-image-builder"
+}
+
 variable "source_ami" { type = string }
 variable "subnet_id" { type = string }
 variable "security_group_id" { type = string }
@@ -111,9 +116,9 @@ source "amazon-ebssurrogate" "ubuntu" {
   run_tags = {
     project = "cloud-glider"
     purpose = "image-build"
-    Name    = "cloud-glider-image-builder"
+    Name    = var.build_label
   }
-  run_volume_tags = { project = "cloud-glider", purpose = "image-build" }
+  run_volume_tags = { project = "cloud-glider", purpose = "image-build", Name = var.build_label }
   snapshot_tags   = { project = "cloud-glider", purpose = "daemon-image" }
   tags = {
     project       = "cloud-glider"
@@ -144,7 +149,11 @@ build {
     script          = "${path.root}/files/install.sh"
   }
   provisioner "shell" {
-    inline = ["sudo bash /tmp/glider-image/small-root.sh"]
+    environment_vars = [
+      "DAEMON_SHA256=${var.daemon_sha256}", "SOURCE_COMMIT=${var.source_commit}"
+    ]
+    execute_command = "chmod +x {{ .Path }}; sudo env {{ .Vars }} bash {{ .Path }}"
+    script = "${path.root}/files/small-root.sh"
   }
   post-processor "manifest" {
     output     = ".artifacts/ami/ami-build-manifest.json"

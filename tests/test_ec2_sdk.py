@@ -60,7 +60,7 @@ class Ec2SdkTests(unittest.TestCase):
     def setUp(self):
         self.cfg = config()
         with patch(
-            "cloud_glider.aws_sdk._imds",
+            "cloud_glider.sdk_common._imds",
             side_effect=[
                 self.cfg.instance_id,
                 json.dumps({"region": "us-west-2", "accountId": "111122223333"}),
@@ -272,6 +272,7 @@ class Ec2SdkTests(unittest.TestCase):
             )
         )
         self.assertEqual(tx[6]["Put"]["Item"]["SK"], {"S": "LATEST_HANDOFF"})
+        self.assertEqual(tx[6]["Put"]["TableName"], self.cfg.audit_table_name)
         names = tx[1]["ConditionCheck"]["ExpressionAttributeNames"].values()
         self.assertNotIn("propagation_enabled", names)
         self.assertNotIn("request_id", names)

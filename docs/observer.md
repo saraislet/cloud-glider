@@ -7,14 +7,87 @@ were recovered from the original Codex workstream's build commands. The local
 adaptation is under `observer/static`; no hosted deployment was changed.
 The original CSS typo corrected before hosting is also corrected locally.
 
+## Start the observer
+
+Run these commands from the root of your main `cloud-glider` checkout. Adjust
+the path if you cloned the repository elsewhere. The server loads the UI files
+from the checkout where you run the `observer.server` module.
+
+Create the Python environment once for this checkout if `.venv/bin/python`
+is missing. The `.venv` path is relative to the checkout.
+
 ```sh
+cd "$HOME/Documents/src/cloud-glider"
 python3 -m venv .venv
 .venv/bin/pip install -r observer/requirements.txt
-.venv/bin/python -m observer.server --profile default --region us-west-2
 ```
 
-Open http://127.0.0.1:8000. Ctrl-C stops both serving and collection. No agent,
-bootstrap, lifecycle, EC2, IAM, or CloudFormation mutation API is used. Credentials
+Use the existing read-only `glider-observe` role profile described in
+[operator-identities.md](operator-identities.md). Refresh its source SSO session
+when needed and verify the caller. To start with an existing recording from
+another checkout, use the launch command in the next section.
+
+```sh
+aws sso login --profile glider-access
+aws sts get-caller-identity --profile glider-observe
+.venv/bin/python -m observer.server --profile glider-observe --region us-west-2
+```
+
+### Reuse an existing SQLite recording
+
+By default, Observer uses `.observer/events.sqlite3` relative to the directory
+where you start it. To keep your run history when moving from another checkout,
+pass the absolute path to that checkout's recording with `--database`. Stop
+the previous Observer before starting this one so that only one server uses the
+recording. Replace the example path with the actual path to your recording.
+
+```sh
+cd "$HOME/Documents/src/cloud-glider"
+recording="$HOME/path/to/previous/cloud-glider/.observer/events.sqlite3"
+if [ -f "$recording" ]; then
+  .venv/bin/python -m observer.server --profile glider-observe \
+    --region us-west-2 --database "$recording"
+else
+  printf 'Observer recording not found: %s\n' "$recording" >&2
+fi
+```
+
+### Open the UI and start collection
+
+Leave that terminal running. Open <http://127.0.0.1:8000> and click **Start
+observer** to enable AWS reads. Starting the server alone leaves collection
+stopped. Starting collection does not enable propagation or launch generations.
+
+In another terminal, check collection status:
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:8000/api/status
+```
+
+After the first successful read pass, expect `collection_active: true`,
+`state: "connected"`, and no error. Check each table's collection mode and any
+warnings; a connected server may still be using snapshot fallback.
+If AWS reports an expired SSO session, refresh `glider-access` and retry
+collection. An access-denied error requires reviewing the selected role's
+permissions; signing in again does not grant missing permissions.
+
+For terminal-only use, start or pause collection on an already-running server:
+
+```sh
+curl --fail --silent --show-error -X POST \
+  -H 'Origin: http://127.0.0.1:8000' -H 'Content-Length: 0' \
+  http://127.0.0.1:8000/api/observer/start
+curl --fail --silent --show-error -X POST \
+  -H 'Origin: http://127.0.0.1:8000' -H 'Content-Length: 0' \
+  http://127.0.0.1:8000/api/observer/stop
+```
+
+Click **Stop observer** to pause reads while keeping the UI available. Press
+**Ctrl-C** in the server terminal to stop both serving and collection. Before
+starting another server, check the status URL. If it responds, an Observer is
+already using port 8000. Stop that process before restarting.
+
+No agent, bootstrap, lifecycle, EC2, IAM, or CloudFormation mutation API is used. Credentials
 stay in Boto3's existing profile provider chain. No credentials are stored in
 SQLite or supplied to the browser. Only loopback is bound; Host and Origin are
 checked. Use the standard port 8000. This is a local tool for a trusted computer,
@@ -30,6 +103,26 @@ seek, speed, hover, focus, and pinned ancestry remain available. Once started, c
 until Stop observer is clicked. Close the Python process
 to stop AWS reads. Scans incur existing DynamoDB read charges; no infrastructure
 or recurring cloud resources are created.
+
+## Run timing
+
+**Selected run launch span** measures from the earliest observed launch to the
+latest observed launch in the highest generation. It updates as launches are
+observed and stays fixed through readiness, draining, and termination.
+Historical recordings may use approximate launch timestamps. The run picker
+shows **Complete** once all observed instances are marked terminated.
+
+Select a propagation run to see median, P5, P95, and sample counts above the
+generation map. **Creation → ready** uses each instance's observed creation
+and first readiness timestamps. Creation may be approximate when the source
+only retains an early observation. **Generation → generation** uses readiness
+timestamps for each observed parent-child pair within the run. In a fan-out
+run, each child with a recorded ready parent contributes one interval.
+
+The table omits intervals with missing or reversed timestamps. Percentiles
+interpolate between sorted samples. A single sample supplies all three values
+and an empty row shows dashes. In Replay and Simulation, the table reflects
+observations up to the current playback position.
 
 ## Data and fidelity
 
@@ -55,9 +148,18 @@ streams reconcile every 30 seconds; denied or disabled streams fall back to
 Snapshot polling can miss intermediate updates or entire short-lived records.
 Streams have finite retention; trimmed checkpoints produce a visible gap warning
 and restart from retained records. SQLite cannot recover events never collected.
-The raw_events table includes retained pre-snapshot stream records; the replay UI
-uses events, the normalized observations made during collection. There is no
-invented reconstruction of old benchmark runs from summary timings.
+Start observer automatically recovers missing run summaries from the local
+raw_events archive. As retained pre-snapshot stream records arrive, Observer
+also recovers their summaries without applying old writes over current records
+or replacing normal live observations. Repeated starts do not duplicate events.
+These summaries appear in Live and Replay; the inspector labels their source
+and approximate creation time. They contain retained readiness and explicit
+termination evidence, but do not invent intermediate transitions. Deleted
+records alone do not prove termination.
+
+[DynamoDB Streams retains records for up to 24 hours](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html).
+The local archive can preserve records longer while its SQLite database is kept.
+Runs absent from both sources cannot be recovered by starting Observer.
 
 CloudFormation completion, EC2 running, and workload heartbeats do not establish
 readiness. CURRENT ownership is displayed as accepted readiness; candidate
@@ -184,8 +286,90 @@ Correction observation times cannot reconstruct missed historical termination
 times; lifetime remains an observation metric. Regression tests cover retained
 readiness after termination and CURRENT advancing to another predecessor.
 
-A compact run selector lists history newest first. Only the selected run is
-displayed, with explicit generation labels and state text; rows wrap within the
+A compact run selector lists history newest first. In Live mode, the first
+snapshot selects the newest propagation run, and an observation from a newer
+run automatically switches the selection and clears the previous instance
+inspector. A reconnect snapshot also selects a newer run missed while disconnected.
+You can select an older run to inspect it; ordinary updates and reconnects with
+the same known runs preserve that selection until another newer run arrives.
+Late observations from older runs do not switch it. Replay keeps manual run
+selection. Only the selected run is displayed, with explicit generation labels and state text; rows wrap within the
 panel instead of adding horizontal width. Summary counts refer to that run. Each completed run freezes its observation duration at its last confirmed
 termination; prior run history remains available. The lifecycle controller, not
 the read-only Observer, performs automatic terminal cleanup (decision 0023).
+
+## Inherited family support
+
+For schema-3 binary runs, Observer joins NODE, STATE, RESOURCE and STOP by exact
+cycle and lineage. It verifies proof identity/configuration before displaying
+reported functional readiness; accepted NODE ownership is distinguished from
+candidate proof. RETIRING displays Draining, a durable STOP displays Waiting,
+and confirmed EC2 termination remains terminal. CURRENT stays UNINITIALIZED in
+family mode and does not indicate a failed run.
+
+EC2 LaunchTime supplies creation time. New family releases retain first_ready_at
+while ready_at refreshes live proof every five seconds; Observer uses the former
+for readiness intervals and the latter for proof/heartbeat age. History records
+observed state transitions and survives SSE reconnection and SQLite restart.
+Existing recordings cannot establish first readiness if it was never captured.
+
+## Backfill ConsoleMe's durable history
+
+Observer's SQLite file is a recording, not the controller's durable run ledger.
+The collector starts paused. **Start observer** enables AWS reads. Each consistent
+DynamoDB scan records its full decoded snapshot in `raw_events` and replaces that
+table's materialized `records`. Stream reads resume from per-shard `checkpoints`,
+or the oldest retained record for a new shard. Original stream records, current
+record changes, normalized `events`, instance `nodes`, and the checkpoint commit
+atomically. A repeated stream event ID is ignored. Records older than a scan's
+watermark are archived without overwriting newer materialized state. Physical
+EC2 reconciliation adds actual instance-state observations. Historical recovery
+projects archived images separately into labeled summaries. SQLite uses WAL;
+keep the database and WAL together, or use SQLite's backup API for a standalone
+copy. The `/events` SSE connection sends a current node snapshot and then new
+normalized events; it does not collect AWS records itself. Replay reads `events`.
+
+To preserve surviving facts for ConsoleMe independently of this local recording:
+
+```sh
+python -m observer.audit_backfill \
+  --database /absolute/path/to/.observer/events.sqlite3 \
+  --plan /private/tmp/observer-audit-plan.json
+# Review the manifest, then append with an expiring GliderManager profile:
+python -m observer.audit_backfill \
+  --database /absolute/path/to/.observer/events.sqlite3 \
+  --plan /private/tmp/observer-audit-applied.json \
+  --profile YOUR_GLIDER_MANAGER_PROFILE --apply
+```
+
+Preview is offline and reads SQLite in a consistent read-only transaction.
+Apply is pinned to sandbox account `482268323955`, `us-west-2`, and
+`cloud-glider-sandbox-audit`. It assumes the existing
+`cloud-glider-sandbox-consoleme-history-writer` and diagnostics reader roles;
+it changes no permissions, lifecycle state, or resources. The writer must already
+allow conditional PutItem for the seven history attributes. Each append is
+conditional and verified through a strongly consistent reader query. A retry
+keeps existing evidence; conflicting content fails verification. A failure can
+leave a verified partial import; rerun safely to finish it. Keep the local
+manifest with the original archive as provenance. No raw archive payloads or
+credentials are committed.
+
+Only `RUN_HISTORY` is written. An archived `BOOTSTRAP/REQUEST` image with
+`cleanup_status=COMPLETE`, a valid source `cleanup_completed_at`, and a matching
+successor proves a cleanup receipt. Attribute it to `cleanup_target_request_id`,
+not the prepared next `request_id`. A `RESOURCE#<instance>` termination receipt
+must match the run and exact instance. Normalized physical EC2 `terminated`
+observations are also preserved as `TERMINATED`, never `COMPLETE`. A deleted row,
+logical terminal state, or Observer's all-observed-instances **Complete** label
+cannot prove completed cleanup. `SUBMITTED` uses the archived observation clock;
+it does not assert an accepted START timestamp. Unsupported observations are
+reported as runs without exportable evidence rather than assigned a false phase.
+
+The deterministic history keys deduplicate facts, with source `observer_archive`.
+The `stream` attribute contains JSON archive locator and exact fact identity,
+not a CloudWatch stream name. ConsoleMe's audit reader accepts the existing
+`SUBMITTED`, `TERMINATED`, and `COMPLETE` phases and can rebuild its Redis mirror
+from this partition. No `RUN_STARTS` item is manufactured: only the controller's
+accepted START transaction may establish an authoritative run boundary. Older
+runs may have unknown start times and incomplete timelines. Do not use these
+partial histories as complete cleanup-duration or stall-baseline measurements.

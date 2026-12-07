@@ -5,6 +5,7 @@ import hashlib
 import json
 import time
 import os
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,6 +24,24 @@ def verify(root: Path, expected_digest: str) -> dict:
         if actual != expected:
             raise ValueError(f'baked file differs: {relative}')
     return manifest
+
+
+def user_data_entry_record(environ):
+    """Replay an earlier shell milestone; missing values remain missing."""
+    try:
+        uptime = float(environ['CLOUD_GLIDER_USER_DATA_UPTIME'])
+        epoch = float(environ['CLOUD_GLIDER_USER_DATA_EPOCH'])
+        if not math.isfinite(uptime) or uptime < 0 or not math.isfinite(epoch):
+            return None
+        timestamp = datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+    except (KeyError, ValueError, OverflowError, OSError):
+        return None
+    return {
+        'schema_version': 1, 'event': 'boot_timing',
+        'phase': 'user_data_entry', 'boot_context': 'user_data',
+        'timestamp': timestamp, 'boot_elapsed_seconds': uptime,
+        'outcome': 'OBSERVED',
+    }
 
 
 def main():
@@ -59,14 +78,22 @@ def main():
                 'duration_seconds': round(time.monotonic() - started, 6),
                 'outcome': outcome,
             }
-            print(json.dumps(record, sort_keys=True))
+            records = [record]
+            if args.context == 'user_data':
+                entry = user_data_entry_record(os.environ)
+                if entry is not None:
+                    records.insert(0, entry)
+            for item in records:
+                print(json.dumps(item, sort_keys=True))
             if args.config:
                 boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
                 spool = Path('/var/lib/cloud-glider/boot-timing') / (boot_id + '.jsonl')
                 spool.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
-                if not spool.exists() or spool.stat().st_size < 65536:
+                payload = ''.join(json.dumps(item, sort_keys=True) + '\n' for item in records)
+                size = spool.stat().st_size if spool.exists() else 0
+                if size + len(payload.encode()) <= 65536:
                     with spool.open('a') as output:
-                        output.write(json.dumps(record, sort_keys=True) + '\n')
+                        output.write(payload)
         except Exception:
             pass
 

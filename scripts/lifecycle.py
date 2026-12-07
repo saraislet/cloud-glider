@@ -57,15 +57,27 @@ def build_control_request(table, control, action, actor, now):
     request_fields = ('start_requested', 'stop_requested', 'cleanup_requested')
     if any(control.get(name) != {'BOOL': False} for name in request_fields):
         raise ValueError('A request is pending or the operator interface is not installed; refresh CONTROL/GLOBAL.')
+    if action == 'start' and 'release_revision' in control:
+        try:
+            from scripts.request_bootstrap import approval_reference
+        except ModuleNotFoundError:
+            from request_bootstrap import approval_reference
+        approval_reference(control)
     assignments = {field: {'BOOL': True}, 'updated_by': {'S': actor}, 'updated_at': {'N': str(now)}}
     names = {f'#f{i}': name for i, name in enumerate(assignments)}
     values = {f':v{i}': value for i, value in enumerate(assignments.values())}
     names.update({f'#r{i}': name for i, name in enumerate(request_fields)})
     values[':no'] = {'BOOL': False}
     values[':sequence'] = control['command_sequence']
+    release_guard = ''
+    if action == 'start' and 'release_revision' in control:
+        for i, name in enumerate(('release_status', 'release_revision', 'control_sha256')):
+            names[f'#release{i}'] = name
+            values[f':release{i}'] = control[name]
+            release_guard += f' AND #release{i} = :release{i}'
     return {'Update': {'TableName': table, 'Key': {'PK': {'S': 'CONTROL'}, 'SK': {'S': 'GLOBAL'}},
         'UpdateExpression': 'SET ' + ', '.join(f'#f{i} = :v{i}' for i in range(len(assignments))),
-        'ConditionExpression': 'command_sequence = :sequence AND ' + ' AND '.join(f'#r{i} = :no' for i in range(3)),
+        'ConditionExpression': 'command_sequence = :sequence AND ' + ' AND '.join(f'#r{i} = :no' for i in range(3)) + release_guard,
         'ExpressionAttributeNames': names, 'ExpressionAttributeValues': values}}
 
 def main(argv=None):

@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import test_bootstrap as bootstrap_fixture
 from test_cleanup import MemoryDdb, controller, operator
+from scripts.migrate_configuration import split
 
 
 class OperatorControlTests(unittest.TestCase):
@@ -12,6 +13,8 @@ class OperatorControlTests(unittest.TestCase):
         fixture = bootstrap_fixture.BootstrapTests()
         fixture.setUp()
         self.env, self.cfn, self.s3, self.ec2 = fixture.env, fixture.cfn, fixture.s3, fixture.ec2
+        self.addCleanup(patch.stopall)
+        patch.object(controller, 'ensure_root_alarm').start()
         self.ddb = MemoryDdb()
         self.ddb.items[('CONTROL', 'GLOBAL')] = copy.deepcopy(fixture.control)
         self.ddb.items[('CURRENT', 'GLOBAL')] = copy.deepcopy(fixture.current)
@@ -36,7 +39,7 @@ class OperatorControlTests(unittest.TestCase):
     def submit(self, field):
         self.control[field] = {'BOOL': True}
         with patch.object(controller.time, 'time', return_value=100):
-            controller.run_operator(self.ddb, self.cfn, self.s3, self.ec2, self.env, copy.deepcopy(self.control))
+            controller.run_operator(self.ddb, self.s3, self.ec2, self.env, copy.deepcopy(self.control))
 
     def test_start_bootstraps_and_enables_propagation_without_manual_checks(self):
         self.submit('start_requested')
@@ -46,12 +49,49 @@ class OperatorControlTests(unittest.TestCase):
         self.assertEqual(self.control['operation_status'], {'S': 'SUBMITTED'})
         self.assertIn('Bootstrap submitted', self.control['last_result']['S'])
         self.assertNotIn(('LOCK', 'PROVISIONING'), self.ddb.items)
-        self.cfn.create_stack.assert_called_once()
+        self.ec2.run_instances.assert_called_once()
 
-    def submitted_stack(self):
-        return {"StackId": "stack-id", "StackName": "cloud-glider-sandbox-gen-000000", "StackStatus": "CREATE_COMPLETE", "RoleARN": "role",
-            "Parameters": [{"ParameterKey": key, "ParameterValue": value} for key, value in controller.parameters(self.control, self.env, "1").items()],
-            "Tags": [{"Key": key, "Value": value} for key, value in {"project": "cloud-glider", "environment": "sandbox", "purpose": "generation-stack", "bootstrap-request-id": "1"}.items()]}
+    def separate_configuration(self):
+        self.control['configuration_inheritance'] = {'BOOL': True}
+        state, config = split(self.control)
+        self.ddb.items[('CONTROL', 'GLOBAL')] = state
+        self.ddb.items[('CONFIG', 'GLOBAL')] = config
+        return config
+
+    def test_start_matches_configuration_and_pins_operating_limits(self):
+        config = self.separate_configuration()
+        self.submit('start_requested')
+        self.assertNotIn('launch_template_id', self.control)
+        pinned = self.request['cycle_control']['M']
+        self.assertEqual(pinned['launch_template_id'], config['launch_template_id'])
+        self.assertEqual(pinned['max_generation'], self.control['max_generation'])
+        self.assertEqual(pinned['max_live_generations'], self.control['max_live_generations'])
+        self.assertTrue(any(operation.get('ConditionCheck', {}).get('TableName') == 'table-configuration'
+                            for operation in self.ddb.transactions[0]))
+        self.ec2.run_instances.assert_called_once()
+
+    def test_missing_configuration_refuses_start_and_accepts_stop(self):
+        self.separate_configuration()
+        del self.ddb.items[('CONFIG', 'GLOBAL')]
+        self.submit('start_requested')
+        self.assertIn('CONFIG/GLOBAL is missing', self.control['last_result']['S'])
+        self.ec2.run_instances.assert_not_called()
+        self.request['propagation_enabled'] = {'BOOL': True}
+        self.submit('stop_requested')
+        self.assertEqual(self.request['propagation_enabled'], {'BOOL': False})
+
+    def submitted_instance(self):
+        params = controller.parameters(self.control, self.env, '1', self.request)
+        params['Environment'] = 'sandbox'
+        data = self.ec2.describe_launch_template_versions.return_value['LaunchTemplateVersions'][0]['LaunchTemplateData']
+        launch = controller.root_launch(self.control, params, '1', data)
+        return {'InstanceId': 'i-' + '1' * 17, 'ClientToken': launch['ClientToken'],
+                'Tags': launch['TagSpecifications'][0]['Tags'] + [
+                    {'Key': 'aws:ec2launchtemplate:id', 'Value': self.control['launch_template_id']['S']},
+                    {'Key': 'aws:ec2launchtemplate:version', 'Value': '1'}],
+                'ImageId': params['ApprovedImageId'], 'InstanceType': 't4g.micro',
+                'SubnetId': params['SubnetId'], 'SecurityGroups': [{'GroupId': params['SecurityGroupId']}],
+                'State': {'Name': 'running'}}
 
     def interrupt_after_submission(self, failure):
         parameters = json.loads(self.env["GENERATION_PARAMETERS"])
@@ -62,46 +102,46 @@ class OperatorControlTests(unittest.TestCase):
                 self.submit("start_requested")
         self.assertEqual(self.request["status"], {"S": "SUBMITTED"})
         self.assertIn(("LOCK", "PROVISIONING"), self.ddb.items)
-        self.cfn.describe_stacks.side_effect = None
-        self.cfn.describe_stacks.return_value = {"Stacks": [self.submitted_stack()]}
+        self.submitted = self.submitted_instance()
+        self.ec2.get_paginator.side_effect = lambda op: Mock(paginate=lambda **kw: [{"Reservations": [{"Instances": [self.submitted]}]}])
 
     def test_timeout_after_submission_reconciles_marker_before_success(self):
         self.interrupt_after_submission(KeyboardInterrupt("Lambda terminated"))
-        self.ddb.items.pop(("GEN#000000", "RESOURCE#stack-id"))
-        controller.run_operator(self.ddb, self.cfn, self.s3, self.ec2, self.env)
+        self.ddb.items.pop(("GEN#000000", "RESOURCE#i-11111111111111111"))
+        controller.run_operator(self.ddb, self.s3, self.ec2, self.env)
         self.assertNotIn(("LOCK", "PROVISIONING"), self.ddb.items)
-        self.assertIn(("GEN#000000", "RESOURCE#stack-id"), self.ddb.items)
+        self.assertIn(("GEN#000000", "RESOURCE#i-11111111111111111"), self.ddb.items)
         self.assertEqual(self.control["operation_status"], {"S": "SUBMITTED"})
         self.assertEqual(self.control["active_command"], {"S": "NONE"})
-        self.cfn.create_stack.assert_called_once()
-        self.assertEqual(self.cfn.describe_stacks.call_args.kwargs["StackName"], "stack-id")
+        self.ec2.run_instances.assert_called_once()
+        self.cfn.assert_not_called()
 
     def test_release_failure_keeps_accepted_start_for_bookkeeping_retry(self):
         self.interrupt_after_submission(RuntimeError("temporary storage failure"))
         self.assertEqual(self.control["operation_status"], {"S": "NEEDS_ATTENTION"})
         self.assertEqual(self.control["active_command"], {"S": "START"})
-        controller.run_operator(self.ddb, self.cfn, self.s3, self.ec2, self.env)
+        controller.run_operator(self.ddb, self.s3, self.ec2, self.env)
         self.assertNotIn(("LOCK", "PROVISIONING"), self.ddb.items)
         self.assertEqual(self.request["propagation_enabled"], {"BOOL": True})
         self.assertEqual(self.control["operation_status"], {"S": "SUBMITTED"})
-        self.cfn.create_stack.assert_called_once()
+        self.ec2.run_instances.assert_called_once()
 
     def test_ambiguous_submitted_stack_preserves_marker_and_reports_attention(self):
         self.interrupt_after_submission(KeyboardInterrupt())
-        self.cfn.describe_stacks.return_value["Stacks"][0]["RoleARN"] = "foreign-role"
-        with self.assertRaisesRegex(RuntimeError, "role mismatch"):
-            controller.run_operator(self.ddb, self.cfn, self.s3, self.ec2, self.env)
+        self.submitted["ClientToken"] = "foreign"
+        with self.assertRaisesRegex(RuntimeError, "identity differs"):
+            controller.run_operator(self.ddb, self.s3, self.ec2, self.env)
         self.assertIn(("LOCK", "PROVISIONING"), self.ddb.items)
         self.assertEqual(self.control["operation_status"], {"S": "NEEDS_ATTENTION"})
-        self.cfn.create_stack.assert_called_once()
+        self.ec2.run_instances.assert_called_once()
 
     def test_foreign_marker_is_never_released_by_submitted_retry(self):
         self.interrupt_after_submission(KeyboardInterrupt())
         self.ddb.items[("LOCK", "PROVISIONING")]["request_id"] = {"S": "2"}
-        with self.assertRaisesRegex(RuntimeError, "marker is ambiguous"):
-            controller.run_operator(self.ddb, self.cfn, self.s3, self.ec2, self.env)
+        with self.assertRaisesRegex(RuntimeError, "Ambiguous bootstrap marker"):
+            controller.run_operator(self.ddb, self.s3, self.ec2, self.env)
         self.assertIn(("LOCK", "PROVISIONING"), self.ddb.items)
-        self.cfn.create_stack.assert_called_once()
+        self.ec2.run_instances.assert_called_once()
         self.assertEqual(self.control["operation_status"], {"S": "NEEDS_ATTENTION"})
 
     def test_first_start_prepares_missing_lifecycle_automatically(self):
@@ -118,10 +158,10 @@ class OperatorControlTests(unittest.TestCase):
         self.assertIn('emergency hold', self.control['last_result']['S'])
         self.assertEqual(self.control['operation_status'], {'S': 'REJECTED'})
         self.assertEqual(self.control['cycle_initialized'], {'BOOL': False})
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
         self.ddb.items.pop(('HOLD', 'ACTIVE'))
         self.submit('start_requested')
-        self.cfn.create_stack.assert_called_once()
+        self.ec2.run_instances.assert_called_once()
 
     def test_conflicting_switches_are_rejected_with_same_item_message(self):
         self.control['start_requested'] = {'BOOL': True}
@@ -131,7 +171,7 @@ class OperatorControlTests(unittest.TestCase):
         self.assertEqual(self.request['bootstrap_requested'], {'BOOL': False})
         for field in ('start_requested', 'stop_requested', 'cleanup_requested'):
             self.assertEqual(self.control[field], {'BOOL': False})
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
         self.cfn.delete_stack.assert_not_called()
 
     def test_start_during_cleanup_is_rejected_and_not_queued(self):
@@ -146,7 +186,7 @@ class OperatorControlTests(unittest.TestCase):
         self.assertEqual(self.request['request_id'], {'S': '2'})
         self.assertEqual(self.control['operation_status'], {'S': 'COMPLETE'})
         self.assertEqual(self.request['bootstrap_requested'], {'BOOL': False})
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
         self.assertEqual(self.control['active_command'], {'S': 'NONE'})
 
     def test_cleanup_empty_environment_finishes_and_reset_message_is_visible(self):
@@ -157,7 +197,7 @@ class OperatorControlTests(unittest.TestCase):
         self.assertEqual(self.control['cleanup_requested'], {'BOOL': False})
         self.assertEqual(self.request['request_id'], {'S': '2'})
         self.cfn.delete_stack.assert_not_called()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_stop_disables_propagation_without_deletion(self):
         self.request['propagation_enabled'] = {'BOOL': True}
@@ -173,7 +213,7 @@ class OperatorControlTests(unittest.TestCase):
         self.submit('start_requested')
         self.assertEqual(self.request['propagation_enabled'], {'BOOL': True})
         self.assertIn('no second bootstrap', self.control['last_result']['S'])
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_stale_delivery_does_not_consume_a_new_command(self):
         self.control['stop_requested'] = {'BOOL': True}
@@ -197,7 +237,7 @@ class OperatorControlTests(unittest.TestCase):
             self.submit('start_requested')
         self.assertEqual(self.control['operation_status'], {'S': 'NEEDS_ATTENTION'})
         self.assertIn('artifact read failed', self.control['last_result']['S'])
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_malformed_switch_is_rejected_by_reconciliation(self):
         self.control['start_requested'] = {'S': 'true'}
@@ -209,14 +249,26 @@ class OperatorControlTests(unittest.TestCase):
         self.request['status'] = {'S': 'CREATING'}
         self.submit('start_requested')
         self.assertIn('ambiguous', self.control['last_result']['S'])
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_missing_previously_initialized_lifecycle_is_rejected(self):
         self.control['cycle_initialized'] = {'BOOL': True}
         self.ddb.items.pop(('BOOTSTRAP', 'REQUEST'))
         self.submit('start_requested')
         self.assertIn('lifecycle record is missing', self.control['last_result']['S'])
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
+
+    def test_incomplete_release_is_reported_when_preparing_first_request(self):
+        self.ddb.items.pop(('BOOTSTRAP', 'REQUEST'))
+        self.control.update(release_revision={'S': 'pending'}, release_status={'S': 'STAGING'})
+
+        self.submit('start_requested')
+
+        self.assertEqual(self.control['start_requested'], {'BOOL': False})
+        self.assertEqual(self.control['operation_status'], {'S': 'REJECTED'})
+        self.assertIn('CONTROL release is incomplete', self.control['last_result']['S'])
+        self.assertNotIn(('BOOTSTRAP', 'REQUEST'), self.ddb.items)
+        self.ec2.run_instances.assert_not_called()
 
     def test_python_start_targets_control_without_status_prerequisites(self):
         command = operator.build_control_request('table', self.control, 'start', 'operator', 100)

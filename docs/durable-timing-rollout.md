@@ -1,5 +1,11 @@
 # Durable timing collection rollout
 
+Historical evidence from October 2026. Image IDs, launch versions, lifecycle
+state and test counts below describe those recorded operations, not the current
+deployment. This PR reconciles source and documentation; it performs no new
+AMI build, deployment or live trial. Current approvals are owned by CONTROL
+through [the release workflow](control-release.md).
+
 Status on 2026-10-05: source merged, AMI built, isolated cold-boot/log-delivery smoke passed, and selectors deployed. The ten-generation diagnostic run and cleanup are complete.
 
 PRs 19 and 20 were squash-merged in that order. The AMI retains runtime source
@@ -66,4 +72,6 @@ locks and cleanup schedules are absent. The request is READY/COMPLETE with propa
 disabled and `max_generation=9` retained. Supported stop refreshed stale controller
 DELETING feedback after cleanup reached READY, without manual state correction.
 Release pins were reverified. See [measured averages](performance-log.md#2026-10-05-durable-timing-diagnostic-run)
-and the [sanitized receipt](../config/releases/2026-10-05-durable-timing-diagnostic.json).
+and the [machine-readable timing summary](evidence/2026-10-05-durable-timing-summary.json).
+The [detailed diagnostic receipt](../config/releases/2026-10-05-durable-timing-diagnostic.json)
+includes per-phase and per-API timing distributions and cleanup totals.

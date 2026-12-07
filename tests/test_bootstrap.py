@@ -42,15 +42,40 @@ class BootstrapTests(unittest.TestCase):
         self.current = initial[1]['Put']['Item']
         self.request = requester.build_transaction('table', self.control, 'operator', '1', 100)[3]['Put']['Item']
         self.request['bootstrap_requested'] = {'BOOL': True}
+        from test_ec2_bootstrap import Ec2BootstrapTests
+        ec2_fixture = Ec2BootstrapTests()
+        ec2_fixture.setUp()
+        self.control.update(propagation_backend={'S': 'ec2'}, **ec2_fixture.control)
+        self.request['control_sha256'] = {'S': bootstrap.fingerprint(self.control)}
         self.event = copy.deepcopy(self.request)
         self.hold = {}
         self.ddb, self.cfn, self.s3, self.ec2 = Mock(), Mock(), Mock(), Mock()
+        self.addCleanup(patch.stopall)
+        patch.object(bootstrap, 'ensure_root_alarm').start()
         self.env = {'STATE_TABLE': 'table', 'GENERATION_TABLE': 'cloud-glider-sandbox-generations', 'ENVIRONMENT': 'sandbox', 'ARTIFACT_BUCKET': 'bucket',
                     'SERVICE_ROLE_ARN': 'role', 'GENERATION_PARAMETERS': json.dumps({
                         'ApprovedImageId': 'ami-approved', 'RootDeviceName': '/dev/xvda', 'Owner': 'owner'})}
-        self.ddb.get_item.return_value = {}
+        settings = json.loads(self.env['GENERATION_PARAMETERS'])
+        settings.update(ec2_fixture.params)
+        self.env['GENERATION_PARAMETERS'] = json.dumps(settings)
+        self.env['ALLOWED_LAUNCH_TEMPLATE_ID'] = self.control['launch_template_id']['S']
+        self.data = ec2_fixture.data
+        import base64
+        raw = json.loads(base64.b64decode(self.data['UserData']).decode().split("<<'JSON'",1)[1].split('JSON',1)[0])
+        raw.update(template_sha256=self.control['template_sha256']['S'], template_s3_version_id='template-version',
+            daemon_artifact_sha256=self.control['daemon_artifact_sha256']['S'], daemon_artifact_version_id='daemon-version',
+            bootstrap_version='bootstrap-v1', template_version='v1')
+        self.data['UserData'] = base64.b64encode(("#cloud-boothook\ncat >config <<'JSON'\n" + json.dumps(raw) + "\nJSON\n").encode()).decode()
+        self.control['launch_template_sha256'] = {'S': hashlib.sha256(json.dumps(self.data,sort_keys=True,separators=(',',':')).encode()).hexdigest()}
+        self.request['control_sha256'] = {'S': bootstrap.fingerprint(self.control)}
+        self.ec2.describe_launch_template_versions.return_value = {'LaunchTemplateVersions': [dict(LaunchTemplateId=self.control['launch_template_id']['S'],VersionNumber=1,LaunchTemplateData=self.data)]}
+        self.ec2.run_instances.return_value = {'Instances': [{'InstanceId': 'i-'+'1'*17}]}
+        self.marker = {}
+        self.ddb.get_item.side_effect = lambda **kw: {'Item': self.marker} if kw['Key']['PK']['S']=='LOCK' else {}
+        self.ddb.transact_write_items.side_effect = lambda **kw: self.marker.update(kw['TransactItems'][-1]['Put']['Item'])
+        self.ddb.delete_item.side_effect = lambda **kw: self.marker.clear()
         self.cfn.describe_stacks.side_effect = MissingStack()
-        self.cfn.create_stack.return_value = {'StackId': 'stack-id'}
+        self.ec2.run_instances.return_value = {'StackId': 'stack-id'}
         self.ddb.transact_get_items.side_effect = lambda **kw: {'Responses': [
             {'Item': copy.deepcopy(v)} for v in (self.control, self.current, self.hold, self.request)]}
         def update(**kw):
@@ -60,19 +85,27 @@ class BootstrapTests(unittest.TestCase):
                 raise RuntimeError('conditional check failed')
             self.request['status'] = copy.deepcopy(values.get(':submitted', values[':creating']))
         self.ddb.update_item.side_effect = update
+        self.ec2.run_instances.return_value = {'Instances': [{'InstanceId': 'i-' + '1' * 17}]}
         self.ec2.get_paginator.return_value.paginate.return_value = [{'Reservations': []}]
         self.ec2.describe_images.return_value = {'Images': [{'Architecture': 'arm64', 'State': 'available',
-                                                            'RootDeviceType': 'ebs', 'RootDeviceName': '/dev/xvda'}]}
+                                                            'RootDeviceType': 'ebs', 'RootDeviceName': '/dev/sda1', 'Tags': [{'Key': k, 'Value':v} for k,v in {'project':'cloud-glider','purpose':'daemon-image','daemon-sha256':self.control['daemon_artifact_sha256']['S']}.items()]}]}
         self.s3.get_object.side_effect = lambda **kw: {'VersionId': kw['VersionId'],
             'Body': io.BytesIO(b'template' if kw['VersionId'] == 'template-version' else b'daemon')}
 
     def run_request(self):
-        bootstrap.process(self.event, self.ddb, self.cfn, self.s3, self.ec2, self.env)
+        bootstrap.process(self.event, self.ddb, self.s3, self.ec2, self.env)
 
     def existing(self):
-        return {'StackId': 'stack-id', 'StackStatus': 'CREATE_COMPLETE', 'RoleARN': 'role',
-                'Parameters': [{'ParameterKey': k, 'ParameterValue': v} for k, v in bootstrap.parameters(self.control, self.env, '1').items()],
-                'Tags': [{'Key': 'bootstrap-request-id', 'Value': '1'}]}
+        params = bootstrap.parameters(self.control, self.env, '1', self.request)
+        params['Environment'] = 'sandbox'
+        launch = bootstrap.root_launch(self.control, params, '1', self.data)
+        return {'InstanceId': 'i-' + '1' * 17, 'ClientToken': launch['ClientToken'],
+                'Tags': launch['TagSpecifications'][0]['Tags'] + [
+                    {'Key': 'aws:ec2launchtemplate:id', 'Value': self.control['launch_template_id']['S']},
+                    {'Key': 'aws:ec2launchtemplate:version', 'Value': '1'}],
+                'ImageId': params['ApprovedImageId'], 'InstanceType': 't4g.micro',
+                'SubnetId': params['SubnetId'], 'SecurityGroups': [{'GroupId': params['SecurityGroupId']}],
+                'State': {'Name': 'running'}}
 
     def check_first_generation(self, enabled):
         self.request['propagation_enabled'] = {'BOOL': enabled}
@@ -80,11 +113,12 @@ class BootstrapTests(unittest.TestCase):
         self.run_request()
         self.assertEqual(self.control, original)
         self.assertEqual(self.request['status'], {'S': 'SUBMITTED'})
-        call = self.cfn.create_stack.call_args.kwargs
-        self.assertEqual(call['StackName'], 'cloud-glider-sandbox-gen-000000')
-        self.assertEqual(call['OnFailure'], 'DO_NOTHING')
-        self.assertIn('?versionId=template-version', call['TemplateURL'])
-        self.assertNotIn('Capabilities', call)
+        call = self.ec2.run_instances.call_args.kwargs
+        self.assertEqual(call['MinCount'], 1)
+        self.assertEqual(call['MaxCount'], 1)
+        self.assertEqual(call['LaunchTemplate'], {'LaunchTemplateId': self.control['launch_template_id']['S'], 'Version': '1'})
+        self.assertTrue(call['UserData'].startswith('#cloud-boothook'))
+        self.cfn.assert_not_called()
 
     def test_propagation_disabled_allows_first_generation(self):
         self.check_first_generation(False)
@@ -95,7 +129,13 @@ class BootstrapTests(unittest.TestCase):
     def test_duplicate_event_does_not_create_again_even_after_stack_deleted(self):
         self.run_request()
         self.run_request()
-        self.cfn.create_stack.assert_called_once()
+        self.ec2.run_instances.assert_called_once()
+
+    def test_unmigrated_audit_destination_blocks_launch(self):
+        self.control.pop('audit_table_name')
+        with self.assertRaisesRegex(RuntimeError, 'Audit table requires migration'):
+            self.run_request()
+        self.ec2.run_instances.assert_not_called()
 
     def test_hold_and_missing_or_initialized_current_fail_closed(self):
         for which in ('hold', 'missing_current', 'initialized'):
@@ -107,7 +147,7 @@ class BootstrapTests(unittest.TestCase):
                     self.current = {} if which == 'missing_current' else {'status': {'S': 'CURRENT'}}
                 with self.assertRaises(RuntimeError):
                     self.run_request()
-                self.cfn.create_stack.assert_not_called()
+                self.ec2.run_instances.assert_not_called()
 
     def test_hold_arriving_at_final_read_prevents_creation(self):
         original = self.ddb.update_item.side_effect
@@ -117,7 +157,7 @@ class BootstrapTests(unittest.TestCase):
         self.ddb.update_item.side_effect = update
         with self.assertRaisesRegex(RuntimeError, 'Emergency hold'):
             self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
         self.assertEqual(self.request['status'], {'S': 'CREATING'})
 
     def test_propagation_toggle_during_bootstrap_is_not_a_bootstrap_gate(self):
@@ -128,7 +168,7 @@ class BootstrapTests(unittest.TestCase):
             self.control['updated_at'] = {'S': 'later'}
         self.ddb.update_item.side_effect = update
         self.run_request()
-        self.cfn.create_stack.assert_called_once()
+        self.ec2.run_instances.assert_called_once()
 
     def test_approved_identity_change_at_final_read_blocks_creation(self):
         original = self.ddb.update_item.side_effect
@@ -136,9 +176,9 @@ class BootstrapTests(unittest.TestCase):
             original(**kw)
             self.control['template_s3_version_id'] = {'S': 'changed'}
         self.ddb.update_item.side_effect = update
-        with self.assertRaisesRegex(RuntimeError, 'Approved control changed'):
+        with self.assertRaisesRegex(RuntimeError, 'Launch configuration changed'):
             self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_bad_artifact_prevents_claim_and_creation(self):
         self.s3.get_object.return_value = {'VersionId': 'template-version', 'Body': io.BytesIO(b'wrong')}
@@ -146,58 +186,55 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'digest mismatch'):
             self.run_request()
         self.ddb.update_item.assert_not_called()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_false_boolean_is_rejected(self):
         self.request['bootstrap_requested'] = {'BOOL': False}
         with self.assertRaisesRegex(RuntimeError, 'disabled'):
             self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_existing_instance_prevents_bootstrap(self):
         self.ec2.get_paginator.return_value.paginate.return_value = [{'Reservations': [{'Instances': [{'InstanceId': 'i-existing'}]}]}]
         with self.assertRaisesRegex(RuntimeError, 'existing generation'):
             self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_submission_timeout_reconciles_matching_stack_without_resubmission(self):
-        self.cfn.create_stack.side_effect = TimeoutError('response lost')
+        self.ec2.run_instances.side_effect = TimeoutError('response lost')
         with self.assertRaises(TimeoutError):
             self.run_request()
-        self.cfn.describe_stacks.side_effect = None
-        self.cfn.describe_stacks.return_value = {'Stacks': [self.existing()]}
+        self.ec2.get_paginator.return_value.paginate.return_value = [{'Reservations': [{'Instances': [self.existing()]}]}]
         self.run_request()
-        self.cfn.create_stack.assert_called_once()
+        self.ec2.run_instances.assert_called_once()
         self.assertEqual(self.request['status'], {'S': 'SUBMITTED'})
 
     def test_claimed_request_without_stack_requires_manual_recovery(self):
         self.request['status'] = {'S': 'CREATING'}
         with self.assertRaisesRegex(RuntimeError, 'Ambiguous bootstrap'):
             self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
-    def test_failed_or_conflicting_stack_is_never_adopted_or_deleted(self):
-        self.request['status'] = {'S': 'CREATING'}
-        for field, value in [('StackStatus', 'CREATE_FAILED'), ('RoleARN', 'other-role'), ('Parameters', []), ('Tags', [])]:
-            stack = self.existing()
-            stack[field] = value
-            self.cfn.describe_stacks.side_effect = None
-            self.cfn.describe_stacks.return_value = {'Stacks': [stack]}
-            with self.assertRaises(RuntimeError):
-                self.run_request()
-        self.cfn.create_stack.assert_not_called()
-        self.cfn.delete_stack.assert_not_called()
-        self.ddb.update_item.assert_not_called()
+    def test_conflicting_instance_is_never_adopted_or_deleted(self):
+        self.ec2.run_instances.side_effect = TimeoutError('response lost')
+        with self.assertRaises(TimeoutError): self.run_request()
+        for field, value in [('ClientToken', 'foreign'), ('Tags', []), ('InstanceId', 'i-foreign')]:
+            instance = self.existing()
+            instance[field] = value
+            self.ec2.get_paginator.return_value.paginate.return_value = [{'Reservations': [{'Instances': [instance]}]}]
+            with self.assertRaises(RuntimeError): self.run_request()
+        self.ec2.run_instances.assert_called_once()
+        self.ec2.terminate_instances.assert_not_called()
 
     def test_cancellation_and_failed_claim_do_not_create(self):
         self.request['status'] = {'S': 'CANCELLED'}
         self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
         self.request['status'] = {'S': 'READY'}
         self.ddb.update_item.side_effect = RuntimeError('conditional conflict')
         with self.assertRaisesRegex(RuntimeError, 'conditional conflict'):
             self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_request_transaction_preserves_control_and_requires_uninitialized_no_hold(self):
         transaction = requester.build_transaction('table', self.control, 'operator', '1', 100)
@@ -213,17 +250,13 @@ class BootstrapTests(unittest.TestCase):
         self.current['stack_id'] = {'S': 'unexpected-stack'}
         with self.assertRaisesRegex(RuntimeError, 'not uninitialized'):
             self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
-    def test_template_supplies_exact_generation_parameter_set(self):
-        import re
-        template = (ROOT / 'cfn/bootstrap.yaml').read_text()
-        static = template.split('GENERATION_PARAMETERS: !Sub >-\n', 1)[1].split('      Tags:', 1)[0]
-        env = {**self.env, 'GENERATION_PARAMETERS': static}
-        actual = set(bootstrap.parameters(self.control, env, '1'))
-        generation = (ROOT / 'cfn/generation.yaml').read_text().split('Parameters:\n', 1)[1].split('Rules:', 1)[0]
-        expected = set(re.findall(r'^  ([A-Za-z0-9]+):$', generation, flags=re.MULTILINE))
-        self.assertEqual(actual, expected)
+    def test_template_does_not_supply_cloudformation_runtime_settings(self):
+        template = (ROOT / 'cfn/bootstrap.yaml').read_text().split('      Code:', 1)[0]
+        self.assertNotIn('SERVICE_ROLE_ARN', template)
+        self.assertNotIn('cloudformation:', template)
+        self.assertIn('ALLOWED_LAUNCH_TEMPLATE_ID: !Ref AllowedLaunchTemplateId', template)
 
     def test_preparation_only_creates_false_boolean(self):
         transaction = requester.build_transaction('table', self.control, 'operator', '1', 100)
@@ -256,7 +289,7 @@ class BootstrapTests(unittest.TestCase):
         self.ddb.update_item.side_effect = update
         with self.assertRaisesRegex(RuntimeError, 'disabled'):
             self.run_request()
-        self.cfn.create_stack.assert_not_called()
+        self.ec2.run_instances.assert_not_called()
 
     def test_claim_condition_checks_boolean(self):
         self.run_request()

@@ -1,5 +1,11 @@
 # Bootstrap and cleanup runbook
 
+For new inherited EC2 families, see [the family runbook](independent-ec2-families.md).
+It adds bootstrap-pinned configuration, asynchronous launch cancellation,
+per-node ownership, retained leaves and per-child cleanup reconciliation. The
+changed bootstrap must be deployed before activating that lifecycle; this source
+change performs no AWS deployment. Existing cycles retain the behavior below.
+
 Use one DynamoDB item: `CONTROL/GLOBAL` in `cloud-glider-sandbox-state`, Region
 `us-west-2`. Generation details live separately in `cloud-glider-sandbox-generations`. Pick a small generation limit. Billing alerts and notification verification remain deferred to V2.
 
@@ -31,6 +37,7 @@ Examples of `last_result`:
 
 - “Bootstrap submitted. Propagation follows its current setting.”
 - “Start rejected: cleanup is still running or needs attention. Start again after it finishes.”
+- “Start rejected: Inherited live generation limit (max_live_generations) must be 3, or -1 for unlimited binary fan-out”
 - “Request rejected: choose just one switch: start, stop, or cleanup.”
 - “Cleanup complete. Ready for another start.”
 
@@ -40,6 +47,13 @@ Lambda schedules one retry about a minute later. Each completed schedule deletes
 itself; completion or a problem needing attention stops further scheduling.
 There is no idle timer or scheduled bootstrap retry. SUBMITTED means AWS accepted creation, not workload
 health. An emergency hold blocks start.
+
+If START fails configuration validation before acceptance, the Lambda clears
+the switch, advances `command_sequence`, and saves the reason in `last_result`.
+With no active operation, `operation_status` becomes `REJECTED`. The
+`BOOTSTRAP/REQUEST` item stays as it was. Correct the setting and submit a fresh
+START. If the switch remains true and the sequence does not advance, check the
+Lambda log and stream mapping for delivery or state-write errors.
 
 Cleanup waits for in-flight creation, deletes verified stacks through CloudFormation,
 and checks residual resources before resetting. Only the latest cleanup is kept.
@@ -51,6 +65,16 @@ Holds, shared infrastructure, artifacts, and audit/log storage remain; some cost
 2. Resolve the reported submission, ownership, deletion, or residual-resource problem.
 3. Submitted bootstrap retries verify the exact stack and restore inventory before clearing a matching marker. If `LOCK/PROVISIONING` remains, confirm the submission outcome and that its process has finished before conditionally clearing it. Age or one empty listing is insufficient.
 4. Request cleanup again to resume it, or use the recovery helper below. Start during cleanup is rejected, not queued.
+
+For direct EC2 cycles, cleanup saves a cycle-fenced termination receipt whenever
+it verifies an exact recorded instance in `terminated` state. It writes the receipt
+before alarm cleanup or residual checks so a later retry still has proof after EC2
+stops returning that instance. An accepted termination request or `shutting-down`
+state is not physical termination proof. An absent instance with no receipt still
+requires inspected recovery using previously retained termination evidence; do not
+invent a receipt from absence or from a CloudTrail termination request alone.
+Use the supported cleanup switch instead of terminating retained leaves in the
+EC2 console: console termination bypasses the controller's evidence collection.
 
 Do not replace the lifecycle item, reuse request numbers, reset CURRENT manually,
 or bypass checks with direct EC2 termination or force deletion. For an incident,
@@ -118,7 +142,7 @@ cycle once. It rejects an already migrated lifecycle; do not reset its counter.
 
 ## Reference and validation
 
-CONTROL holds the operator switches and messages alongside approved settings. The control table also holds CURRENT, BOOTSTRAP, holds/locks, and reusable latest-event audit records. Heartbeats and stack inventory use the separate generation table. Earlier audit history remains until an explicit offline compaction; normal cleanup does not erase it.
+CONTROL holds the operator switches and messages alongside approved settings. The control table also holds CURRENT, BOOTSTRAP, holds/locks, and recovery audit records. Propagation and release audits use the separate audit table after the offline migration in decision 0024. Heartbeats and stack inventory use the separate generation table. Earlier audit history remains until an explicit offline compaction; normal cleanup does not erase it.
 BOOTSTRAP/REQUEST holds controller-managed launch permission, cycle identity,
 and cleanup state. No routine edits to that item are needed. HOLD stays independent.
 
@@ -146,3 +170,14 @@ The controller automatically requests supported cleanup after max-generation
 ownership and confirmed predecessor retirement. It respects holds, disabled
 propagation, pending commands and cycle fencing; ambiguous completion preserves
 instances. Cleanup resets CURRENT and prepares the next cycle. See decision 0023.
+
+## Private trial automation
+
+Use the implemented `scripts/trial_receipt.py preflight`, `capture`, and `verify`
+commands in [the trial evidence runbook](trial-cleanup-and-ami-retention.md#implemented-private-evidence-commands).
+Capture exact resource IDs and evidence before supported cleanup, then verify
+fresh resource/state readback afterward. STOP alone is not cleanup. The tool
+performs read-only AWS calls, preserves owner-only ignored receipts, and leaves
+missing evidence, incomplete cleanup and retained exceptions explicit. Live
+trials, cleanup writes, deployment and AMI retention changes still require their
+existing operator authorization; the tool adds no scheduled deletion workflow.

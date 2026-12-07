@@ -12,7 +12,12 @@
 
 ### Architecture and lifecycle invariants
 
-- The operator-approved EC2 backend in `docs/decisions/0019-direct-ec2-propagation.md` supersedes the CloudFormation-only rules below for explicitly selected EC2 cycles. CloudFormation retains the control plane, persistent launch template and seed; successor daemons use direct EC2 APIs with a pinned numeric launch-template version and digest, cycle-fenced DynamoDB state, and EC2 dry-run continuation. EC2 launch may overlap accepted predecessor retirement; ownership remains with the retiring predecessor’s successor until termination is confirmed. See decision 0020. Legacy CloudFormation cycles retain the rules below. Never switch a live cycle's backend.
+- Operator-approved decision 0032 selects the native Go daemon for new inherited
+  EC2 source releases. It preserves the existing schema-3 family protocol and
+  rejects unsupported legacy configurations; existing Python AMIs retain legacy
+  backend support. No live cycle changes runtime, image or backend.
+
+- The operator-approved EC2 backend in `docs/decisions/0019-direct-ec2-propagation.md` supersedes the CloudFormation-only rules below for explicitly selected EC2 cycles. CloudFormation retains the control plane and persistent launch template; decision 0031 replaces the seed with direct EC2 bootstrap and cleanup for EC2 cycles; successor daemons use direct EC2 APIs with a pinned numeric launch-template version and digest, cycle-fenced DynamoDB state, and EC2 dry-run continuation. EC2 launch may overlap accepted predecessor retirement; ownership remains with the retiring predecessor’s successor until termination is confirmed. See decision 0020. Legacy CloudFormation cycles retain the rules below. Never switch a live cycle's backend.
 
 - Manage generation creation and deletion through **CloudFormation**. Prefer declarative changes over direct AWS resource mutations.
 - A generation template creates one EC2 generation. A small Python daemon on that generation coordinates propagation.
@@ -71,12 +76,27 @@
 
 - Work only within the `cloud-glider` repository and use a dedicated branch or worktree for each independent task.
 - Do not push directly to protected branches. Keep changes narrowly scoped and reviewable.
+- Include ignored local operational folders such as `.artifacts/` when searching for affected writers, readers, and generated inputs. Preserve historical receipts and snapshots.
 - Do not modify `.github/workflows/`, deployment permissions, secrets, or repository security settings unless explicitly assigned.
 - Never commit credentials, tokens, private keys, or other secrets.
 - Record significant architectural decisions under `docs/decisions/` and update runbooks when behavior or recovery procedures change.
 - Do not silently change an invariant. Surface the conflict and propose the design change explicitly.
 
 ### Completion checks
+
+Every AMI build is a sandbox release task. Packer success or an available image is
+an intermediate candidate, never completion. After metadata and isolated guest
+smoke validation and verified smoke cleanup, deploy the coordinated image
+allow-lists, bootstrap code/configuration and pinned numeric launch-template
+version, update CONTROL and BOOTSTRAP fingerprints conditionally while idle,
+and restore the normal bootstrap stream listener. Run
+`scripts/verify_sandbox_release.py` and retain its passing private receipt before
+calling the build complete. Keep propagation disabled; the completed release must
+be operable immediately through the supported START/DynamoDB operator switch.
+Never enable a bare legacy lifecycle boolean for inherited families. Do not
+replace a live cycle's release: stop and clean it first. A denied permission,
+failed smoke, incomplete cleanup or mismatched pin is an incomplete release to
+fix or report, not permission to skip deployment. See `docs/ami-build.md`.
 
 Before completing a change:
 

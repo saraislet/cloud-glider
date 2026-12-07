@@ -127,6 +127,73 @@ Resources:
         - Key: purpose
           Value: control-and-coordination
 
+  ConfigurationTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub 'cloud-glider-${Environment}-configuration'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        RecoveryPeriodInDays: 35
+      SSESpecification:
+        SSEEnabled: false
+      Tags:
+        - Key: project
+          Value: cloud-glider
+        - Key: environment
+          Value: !Ref Environment
+        - Key: owner
+          Value: !Ref Owner
+        - Key: purpose
+          Value: configuration
+
+  AuditTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub 'cloud-glider-${Environment}-audit'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        RecoveryPeriodInDays: 35
+      SSESpecification:
+        # DynamoDB remains encrypted at rest with the free AWS-owned key.
+        SSEEnabled: false
+      Tags:
+        - Key: project
+          Value: cloud-glider
+        - Key: environment
+          Value: !Ref Environment
+        - Key: owner
+          Value: !Ref Owner
+        - Key: purpose
+          Value: audit-records
+
   GenerationTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -484,6 +551,13 @@ Resources:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys:
                       - HOLD
+              - Sid: WritePropagationAudit
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuditTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys:
                       - AUDIT#PROPAGATION
               - Sid: RecordGenerationError
                 Effect: Allow
@@ -534,6 +608,7 @@ Resources:
         Variables:
           TABLE_NAME: !Ref StateTable
           GENERATION_TABLE: !Ref GenerationTable
+          AUDIT_TABLE: !Ref AuditTable
           ENVIRONMENT: !Ref Environment
       Code:
         ZipFile: |
@@ -557,6 +632,11 @@ Resources:
               correlation_id = str(event.get("correlation_id", ""))
               if not generation_pattern.fullmatch(generation):
                   raise ValueError("generation must be six digits")
+              node_path = event.get("node_path")
+              if node_path is not None and (not isinstance(node_path, str)
+                      or not re.fullmatch(r"r[01]{0,9}", node_path)
+                      or len(node_path) - 1 != int(generation)):
+                  raise ValueError("node_path must match generation depth")
               if not error_pattern.fullmatch(error_code):
                   raise ValueError("invalid terminal error code")
               if not correlation_id or len(correlation_id) > 128:
@@ -640,7 +720,7 @@ Resources:
                               {
                                   "Update": {
                                       "TableName": os.environ["GENERATION_TABLE"],
-                                      "Key": {"PK": {"S": f"GEN#{generation}"}, "SK": {"S": "STATE"}},
+                                      "Key": {"PK": {"S": f"GEN#{node_path or generation}"}, "SK": {"S": "STATE"}},
                                       "UpdateExpression": "SET request_id = :request, #status = :error, generation = :generation, error_code = :code, error_correlation_id = :correlation, updated_at = :now",
                                       "ExpressionAttributeNames": {"#status": "status"},
                                       "ExpressionAttributeValues": generation_values,
@@ -648,7 +728,7 @@ Resources:
                               },
                               {
                                   "Put": {
-                                      "TableName": table,
+                                      "TableName": os.environ["AUDIT_TABLE"],
                                       "Item": audit,
                                   }
                               },
@@ -1155,6 +1235,13 @@ Resources:
             - Version: '2012-10-17'
               Statement:
               - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuditTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys:
+                    - AUDIT#PROPAGATION
+              - Effect: Allow
                 Action: dynamodb:GetItem
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/cloud-glider-${Environment}-state'
               - Effect: Allow
@@ -1168,7 +1255,6 @@ Resources:
                     dynamodb:LeadingKeys:
                     - CURRENT
                     - LOCK
-                    - AUDIT#PROPAGATION
               - Effect: Allow
                 Action: dynamodb:ConditionCheckItem
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/cloud-glider-${Environment}-state'
@@ -1332,6 +1418,13 @@ Resources:
                     ec2:IsLaunchTemplateResource: false
             - Version: '2012-10-17'
               Statement:
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuditTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys:
+                    - AUDIT#PROPAGATION
               - Sid: ReadControlAndState
                 Effect: Allow
                 Action:
@@ -1351,7 +1444,6 @@ Resources:
                     dynamodb:LeadingKeys:
                     - CURRENT
                     - LOCK
-                    - AUDIT#PROPAGATION
               - Sid: ReadAndWriteGenerationState
                 Effect: Allow
                 Action:
@@ -1566,8 +1658,12 @@ Outputs:
     Value: !Ref OperationalAlertsTopic
   StateTableName:
     Value: !Ref StateTable
+  ConfigurationTableName:
+    Value: !Ref ConfigurationTable
   ArtifactBucketName:
     Value: !Ref ArtifactBucket
+  AuditTableName:
+    Value: !Ref AuditTable
   GenerationTableName:
     Value: !Ref GenerationTable
   AuditArchiveBucketName:

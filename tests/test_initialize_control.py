@@ -71,6 +71,21 @@ class InitializeControlTests(unittest.TestCase):
         self.assertFalse(control["cycle_initialized"]["BOOL"])
         self.assertFalse(control["start_requested"]["BOOL"])
 
+    def test_initialization_writes_unlimited_limit_for_binary_ec2(self):
+        args = self.args(propagation_backend="ec2", binary_fanout=True, max_live_generations=-1,
+                         approved_account_id="111122223333", launch_template_id="lt-" + "a" * 17,
+                         launch_template_version="1", launch_template_sha256="c" * 64)
+        transaction = initialize_control.build_transaction(args, now="2026-12-05T00:00:00Z", event_id="event")
+        self.assertEqual(transaction[0]["Put"]["Item"]["max_live_generations"], {"N": "-1"})
+
+    def test_initialization_rejects_unlimited_limit_without_binary_ec2(self):
+        for backend in ("cloudformation", "ec2"):
+            with self.subTest(backend=backend), self.assertRaisesRegex(ValueError, "--max-live-generations"):
+                initialize_control.build_transaction(
+                    self.args(propagation_backend=backend, max_live_generations=-1),
+                    now="2026-12-05T00:00:00Z", event_id="event",
+                )
+
     def test_initialization_does_not_create_a_hold(self):
         transaction = initialize_control.build_transaction(
             self.args(), now="2026-08-24T00:00:00.000Z", event_id="event-1"
@@ -92,6 +107,7 @@ class InitializeControlTests(unittest.TestCase):
         transaction = initialize_control.build_transaction(
             self.args(), now="2026-08-24T00:00:00.000Z", event_id="event-1"
         )
+        self.assertEqual(transaction[2]["Put"]["TableName"], "cloud-glider-sandbox-audit")
         audit = transaction[2]["Put"]["Item"]
         self.assertEqual(audit["PK"], {"S": "AUDIT#PROPAGATION"})
         self.assertEqual(audit["actor"], {"S": self.args().operator_id})

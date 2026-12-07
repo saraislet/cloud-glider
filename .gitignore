@@ -138,3 +138,6 @@ celerybeat-schedule
 
 # Private observer history
 .observer/
+
+# Native daemon's default local build output (release outputs use .artifacts/).
+daemon-go/cloud-glider

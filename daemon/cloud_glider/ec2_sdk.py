@@ -7,8 +7,10 @@ import re
 from typing import Any
 import boto3
 from botocore.config import Config
-from .daemon import SafetyViolation, TransientFailure
-from .aws_sdk import AwsSdkGateway, _av, _ddb_item, _imds
+from .errors import SafetyViolation, TransientFailure
+from .timing import emit, span
+from concurrent.futures import ThreadPoolExecutor
+from .sdk_common import SdkGateway, _av, _ddb_item, _imds
 
 
 def _filter(value):
@@ -16,8 +18,9 @@ def _filter(value):
     return {"Name": name.removeprefix("Name="), "Values": values.split(",")}
 
 
-class Ec2SdkGateway(AwsSdkGateway):
-    def __init__(self, config, *, session=None):
+class Ec2SdkGateway(SdkGateway):
+    def __init__(self, config, *, session=None, overlap_validation_reads=False):
+        self.overlap_validation_reads = overlap_validation_reads
         super().__init__(
             config,
             session=session,
@@ -31,6 +34,25 @@ class Ec2SdkGateway(AwsSdkGateway):
             ),
         )
         self._template_data = None
+
+    def _validated_self_instance(self, control: dict) -> dict | None:
+        """Join exactly two reads before using template state or instance data.
+
+        Clients are initialized before this scope. Only template validation writes
+        gateway template state; instance description does not consume that state.
+        Scope exit drains both reads even on failure. SDK request timeouts apply;
+        Python futures do not cancel in-flight network requests.
+        """
+        mode = "overlap" if self.overlap_validation_reads else "serial"
+        with span("self_validation_reads_" + mode):
+            if not self.overlap_validation_reads:
+                self.verify_launch_template(control)
+                return self.describe_instance(self.instance_id)
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="glider-read") as pool:
+                template = pool.submit(self.verify_launch_template, control)
+                instance = pool.submit(self.describe_instance, self.instance_id)
+                template.result()  # Preserve serial template-error precedence.
+                return instance.result()
 
     def check_capacity(self, max_live_generations: int) -> None:
         instances = self._pages(
@@ -241,7 +263,7 @@ class Ec2SdkGateway(AwsSdkGateway):
             )
         self._template_data = data
 
-    def verify_instance(self, instance: dict, specification: dict) -> None:
+    def verify_instance(self, instance: dict, specification: dict, *, retiring=False) -> None:
         if self._template_data is None:
             raise TransientFailure("launch template has not been verified")
         data = self._template_data
@@ -260,30 +282,36 @@ class Ec2SdkGateway(AwsSdkGateway):
         tags = instance.get("Tags", {})
         network = data["NetworkInterfaces"][0]
         metadata = instance.get("MetadataOptions", {})
-        if (
-            instance.get("LaunchTemplate") != expected_template
-            or any((tags.get(k) != v for k, v in specification["tags"].items()))
-            or instance.get("ImageId") != data["ImageId"]
-            or (instance.get("InstanceType") != "t4g.micro")
-            or (instance.get("Architecture") != "arm64")
-            or (instance.get("SubnetId") != network["SubnetId"])
-            or (
-                sorted((g["GroupId"] for g in instance.get("SecurityGroups", [])))
-                != sorted(network["Groups"])
-            )
-            or (
-                instance.get("IamInstanceProfile", {}).get("Arn")
-                != f"arn:aws:iam::{self.account_id}:instance-profile/cloud-glider/{data['IamInstanceProfile']['Name']}"
-            )
-            or (metadata.get("HttpTokens") != "required")
-            or (metadata.get("HttpEndpoint") != "enabled")
-            or (metadata.get("HttpPutResponseHopLimit") != 1)
-            or (metadata.get("InstanceMetadataTags") != "enabled")
-        ):
-            raise SafetyViolation(
-                "INSTANCE_IDENTITY_MISMATCH",
-                "EC2 identity or launch configuration differs",
-            )
+        comparisons = {
+            "launch_template": (instance.get("LaunchTemplate"), expected_template),
+            "image_id": (instance.get("ImageId"), data["ImageId"]),
+            "instance_type": (instance.get("InstanceType"), "t4g.micro"),
+            "architecture": (instance.get("Architecture"), "arm64"),
+            "subnet_id": (instance.get("SubnetId"), network["SubnetId"]),
+            "security_groups": (sorted(g["GroupId"] for g in instance.get("SecurityGroups", [])), sorted(network["Groups"])),
+            "instance_profile": (instance.get("IamInstanceProfile", {}).get("Arn"), f"arn:aws:iam::{self.account_id}:instance-profile/cloud-glider/{data['IamInstanceProfile']['Name']}"),
+            "http_tokens": (metadata.get("HttpTokens"), "required"),
+            "http_endpoint": (metadata.get("HttpEndpoint"), "enabled"),
+            "metadata_hop_limit": (metadata.get("HttpPutResponseHopLimit"), 1),
+            "metadata_tags": (metadata.get("InstanceMetadataTags"), "enabled"),
+        }
+        comparisons.update({"tag:" + k: (tags.get(k), v) for k, v in specification["tags"].items()})
+        # Only an accepted retiring parent may omit fields EC2 detaches during
+        # shutdown. Present conflicting values and immutable identity stay strict.
+        detached = set()
+        if retiring and instance.get("State", {}).get("Name") == "shutting-down":
+            detached = {name for name in ("subnet_id", "security_groups", "instance_profile")
+                        if comparisons[name][0] in (None, [], "")}
+        mismatches = [name for name, (actual, expected) in comparisons.items()
+                      if actual != expected and name not in detached]
+        if mismatches:
+            emit("phase_timing", phase="instance_identity_validation", outcome="FAILED",
+                 instance_id=instance.get("InstanceId"), request_id=self.config.request_id,
+                 ec2_state=instance.get("State", {}).get("Name"), retiring=retiring,
+                 inspected_instance_id=instance.get("InstanceId"),
+                 mismatch_fields=" ".join(mismatches))
+            raise SafetyViolation("INSTANCE_IDENTITY_MISMATCH",
+                                  "EC2 identity differs in: " + ", ".join(mismatches))
 
     def find_successor(self, specification: dict) -> dict | None:
         result = self._pages(
@@ -625,7 +653,7 @@ class Ec2SdkGateway(AwsSdkGateway):
             },
             {
                 "Put": {
-                    "TableName": table,
+                    "TableName": self.config.audit_table_name,
                     "Item": _ddb_item(
                         {
                             "PK": "AUDIT#PROPAGATION",
@@ -705,7 +733,7 @@ def load_instance_config(static: dict) -> dict:
         raise TransientFailure("own EC2 identity lookup incomplete")
     instance = Ec2SdkGateway._instance(instances[0])
     tags = instance["Tags"]
-    return {
+    result = {
         **static,
         "instance_id": instance_id,
         "request_id": tags.get("bootstrap-request-id", ""),
@@ -715,3 +743,8 @@ def load_instance_config(static: dict) -> dict:
         "launch_template_id": instance["LaunchTemplate"]["LaunchTemplateId"],
         "launch_template_version": instance["LaunchTemplate"]["Version"],
     }
+    if static.get("inherited_configuration") is not None:
+        result["node_path"] = tags.get("node-path", "")
+        if tags.get("configuration-sha256") != static["inherited_configuration"].get("sha256"):
+            raise SafetyViolation("INHERITED_CONFIG_INVALID", "instance configuration tag differs")
+    return result

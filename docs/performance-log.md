@@ -639,4 +639,298 @@ This single instrumented trial does not establish a causal speedup. Against run 
 
 Supported stop/cleanup verified all ten instances terminated and generation disks, records, seed stack, holds, locks and cleanup schedules absent. Lifecycle READY, propagation disabled, active command NONE, `max_generation=9` retained. A second supported stop refreshed stale DELETING controller feedback after cleanup completed. The Observer shows run 16 complete with ten terminated instances; AWS captures are authoritative.
 
-Full sanitized means/medians/ranges and outcome counts are in [the release receipt](../config/releases/2026-10-05-durable-timing-diagnostic.json). Historical runs D/E and their restored limit 2 describe their own end states; the current retained limit is 9.
+Full sanitized means/medians/ranges and outcome counts are in the retained release receipt (kept outside this public source tree). Historical runs D/E and their restored limit 2 describe their own end states; the retained limit at the end of that historical run was 9.
+
+## 2026-11-30 kernel, systemd and cloud-init timing trial
+
+Cycle 33 ran generations **0–9**, exactly **ten** ARM64 `t4g.micro` generation
+instances, in single-successor mode with inherited configuration. Nine handoffs
+passed their live-launch/ownership proofs, generation 9 reached its terminal leaf,
+and all predecessors terminated. Existing health, conditional ownership,
+retirement and three-live admission gates remained in force. No IAM expansion
+or startup/read-overlap experiment was enabled.
+
+The deployed image is `ami-046478882f6d7c538`, numeric launch-template version
+**22**, baked source `238327d072f65c195a22f6db72ee82b063120481`, daemon archive
+SHA-256 `3ec0df0bcc5bfa959c579367483eb3c315529d7b46635bc918709cdfa726654d`.
+PRs 42–44 added bounded background boot profiles and reconciled the root
+user-data marker into the actual numeric launch pin. The isolated candidate
+smoke passed the real kernel-source/systemd/cloud-init collection contract,
+with 631,930,880 bytes free on the 2 GiB root disk. Exact builder and smoke
+resource cleanup passed before coordinated promotion. All four selector stacks,
+CONTROL/BOOTSTRAP approval, the numeric launch data and restored bootstrap
+listener passed the release gate before the run and again after cleanup.
+
+The first validation trial (cycle 32) exposed two instrumentation mistakes:
+journal receipt time was used for kernel milestones, and cloud-init's reported
+uptime values were labeled as epoch timestamps. That trial was stopped and
+cleaned up, and its evidence retained with those limitations. PR 44 corrected
+both clock semantics; the rebuilt and smoke-tested cycle 33 below supersedes
+its kernel/clock analysis. No missing or incorrect values were backfilled from
+another instance, smoke test or trial.
+
+Post-termination retrieval validated **4,554 timing records plus ten complete
+receipts** across **10/10 independently inventoried instances**, with exact
+source identity, sequences, digests, both verifier contexts, zero reported drops
+and zero upload errors. Each instance has the shell entry marker, all three
+kernel source milestones, completed systemd boot components, unit timestamps,
+and all four completed cloud-init stages with zero stage errors. All twenty
+background profile snapshots arrived. Complete emitted-record coverage does
+not establish that every possible boot component is measurable.
+
+### Startup intervals
+
+“Daemon entry” is the instrumented Python entrypoint before daemon/SDK imports;
+cloud-init and the image verifier run Python earlier. Ready is the daemon's
+successful readiness publication, and accepted handoff is a separate milestone.
+The launch endpoint is EC2 `LaunchTime`. UTC clock error is not independently
+bounded, and `/proc/uptime` has centisecond resolution. The inferred interval
+before guest boot includes timestamp/clock uncertainty and cannot separately
+identify EC2 scheduling, firmware, bootloader or hypervisor work.
+
+| Interval | Samples | Mean (s) | Median (s) | Range (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Launch → guest boot (inferred) | 10 | 12.136 | 12.327 | 8.331–20.335 |
+| Guest boot → systemd userspace | 10 | 2.364 | 2.257 | 0.728–5.473 |
+| Systemd userspace → user-data entry | 10 | 7.542 | 6.860 | 4.832–11.806 |
+| User-data entry → daemon entry | 10 | 2.631 | 2.820 | 1.787–3.707 |
+| Launch → daemon entry | 10 | 24.673 | 23.808 | 18.431–35.925 |
+| Daemon entry → readiness publication | 10 | 2.254 | 2.168 | 1.910–3.263 |
+| Child launch submission → accepted handoff | 9 | 26.727 | 25.050 | 21.866–35.485 |
+
+The first four intervals approximately partition time to daemon entry on each
+instance; medians are not additive. Root launch submission → generation 9
+accepted handoff was **286.499s**. The supported START request → root submission
+was approximately **3.252s** (START has whole-second timestamp precision).
+
+| Gen | Launch → daemon entry (s) | Boot → systemd userspace (s) | Systemd → user data (s) | User data → daemon entry (s) | Daemon entry → ready (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 35.925 | 5.473 | 7.907 | 2.211 | 2.131 |
+| 1 | 22.324 | 2.435 | 6.465 | 3.102 | 2.028 |
+| 2 | 20.789 | 0.728 | 4.832 | 2.880 | 2.201 |
+| 3 | 26.261 | 2.264 | 9.886 | 1.787 | 2.356 |
+| 4 | 21.269 | 0.738 | 6.202 | 3.003 | 1.997 |
+| 5 | 20.283 | 2.250 | 5.760 | 2.939 | 2.242 |
+| 6 | 30.753 | 2.904 | 11.806 | 3.707 | 3.263 |
+| 7 | 25.293 | 2.956 | 7.254 | 2.759 | 2.278 |
+| 8 | 18.431 | 2.218 | 6.002 | 1.876 | 1.910 |
+| 9 | 25.407 | 1.670 | 9.310 | 2.043 | 2.134 |
+
+### Kernel and boot components
+
+Kernel milestones use `_SOURCE_MONOTONIC_TIMESTAMP` from kernel records, never
+journal receipt time. They are seconds since this boot's origin. The kernel's
+init-process marker can refer to initramfs init; it is distinct from the systemd
+userspace start timestamp. `systemd-analyze` reports a kernel/early-boot phase
+and userspace duration here; it does not separately report firmware, loader or
+initrd durations. Those three components have **0/10 observations**, not zero
+cost. The userspace total extends past daemon entry and overlaps unit durations.
+
+| Measurement | Samples | Median (s) | Range (s) |
+| --- | ---: | ---: | ---: |
+| Kernel start, boot time | 10 | 0.000 | 0.000–0.000 |
+| Init process starts, boot time | 10 | 0.232 | 0.222–0.257 |
+| Root filesystem mounted, boot time | 10 | 0.597 | 0.533–0.766 |
+| Systemd kernel/early-boot phase | 10 | 2.256 | 0.728–5.472 |
+| Systemd userspace boot duration | 10 | 11.195 | 9.157–17.097 |
+
+### Cloud-init and systemd services
+
+Cloud-init stage durations are differences within `/var/lib/cloud/data/status.json`;
+start/finish values retain the `cloud_init_reported` source clock. Service exec
+intervals include interpreter/process setup and work outside the named stage.
+Activation intervals additionally include service activation/pre-start waits.
+These intervals overlap each other and user data; do not sum them. Cloud-config
+and cloud-final can finish after the daemon has already started.
+
+| Measurement | Samples | Median (s) | Range (s) |
+| --- | ---: | ---: | ---: |
+| Cloud-init init-local stage | 10 | 1.755 | 0.920–3.520 |
+| Cloud-init init stage | 10 | 2.320 | 1.430–3.630 |
+| Cloud-init modules-config stage | 10 | 0.115 | 0.100–0.220 |
+| Cloud-init modules-final stage | 10 | 0.150 | 0.140–0.200 |
+| cloud-init-local.service exec | 10 | 3.298 | 2.069–7.555 |
+| cloud-init.service exec | 10 | 2.746 | 1.835–4.076 |
+| cloud-config.service exec | 10 | 0.977 | 0.956–1.184 |
+| cloud-final.service exec | 10 | 0.559 | 0.550–0.620 |
+| systemd-networkd-wait-online.service exec | 10 | 0.006 | 0.005–0.007 |
+| network wait-online activation | 10 | 1.542 | 1.113–2.044 |
+
+The largest inferred interval is launch → guest boot: mean **12.136s**. Within
+the guest, systemd userspace → user data averages **7.542s**, with
+`cloud-init-local.service` the longest observed service exec interval (mean
+**3.907s**, maximum **7.555s**), followed by `cloud-init.service` (mean
+**2.680s**). The network wait-online activation interval is material, but its
+main process lasts only about **0.006s**; the activation interval is not a direct
+measurement of DHCP latency. Root filesystem mount → systemd userspace spans
+median **1.660s**, range **0.194–4.776s**; the unseparated early-boot/initramfs
+work in that gap remains unattributed.
+
+Generation 0 was the slowest at **35.925s** launch → daemon entry: approximately
+**20.335s** inferred before guest boot, **5.473s** through early boot to systemd,
+**7.907s** to user data, then **2.211s** to daemon entry. Generation 6's slower
+guest path spent **11.806s** from systemd userspace to user data. These are
+observations from one run, not proof of a release speedup or regression.
+
+### Collection, APIs, Observer and cleanup
+
+Twenty background diagnostic collections took median **0.070s**, range
+**0.050–0.115s**, mean **0.069s** each. These are collector wall times, not total
+CPU/export overhead or a matched enabled/disabled comparison. Collection does
+not gate readiness, launch, ownership or retirement.
+
+The daemon exported **2,421 SDK call spans**. Successor `RunInstances` averaged
+**1.223s** (nine calls), and `TerminateInstances` **0.388s** (nine calls).
+Call-level exceptions included four `InvalidInstanceID.NotFound` and two
+`TransactionCanceledException` observations; all nine handoffs still completed.
+Operator/bootstrap calls and diagnostic log uploads are outside those counts.
+
+Observer was active and connected before, during and after the trial, with no
+reported warnings/error/hold. Its preserved SQLite store contains events for
+all ten instance identities. The independent AWS/DynamoDB inventory contains
+98 sequential snapshots: median cadence **3.254s**, maximum **3.401s**; sampled
+live peak **3**. Sampling is corroboration, not proof that every transient was
+observed. Durable launch, readiness, handoff and cleanup records provide the
+endpoint evidence.
+
+Supported STOP/CLEANUP completed. All ten instances are confirmed terminated,
+and their ten volumes, ten network interfaces and all ten expected alarm names
+are absent. Generation state and the provisioning lock are absent; lifecycle
+is READY/COMPLETE for cycle 34, active command NONE, no hold, propagation
+disabled, with the single-successor limit **9** retained. The post-cleanup
+release gate passed with version 22 unchanged. Observer remains running.
+
+Private evidence is retained in `.artifacts/propagation-timing/20261201T060802Z/`:
+`early-boot-report.md`, full per-node `early-boot-analysis.json`, all-page raw
+records, strict receipt validation, independent inventory/samples, Observer
+backup and instance coverage, cleanup receipt and post-cleanup release gate.
+The raw records and resource identities are intentionally excluded from source.
+
+## Cycle 36 — Python-free Go AMI vs. cycle 34
+
+Cycle 36 ran a single-successor chain from generation 0 to 9 on the ARM64
+Ubuntu 24.04 candidate `ami-07abab5c69fddc685`, numeric launch-template version
+24, and source `4e33678ffba65eb717f86b5d17218cb5f40a1cff`. Cycle 34 used the
+Python Ubuntu Minimal AMI `ami-046478882f6d7c538`, version 22, and source
+`238327d072f65c195a22f6db72ee82b063120481`. The Go release incorporates the
+intervening bootstrap controller changes. Both trials use the same ten-node
+single-successor topology. These observations compare complete AMI releases.
+
+| Interval | Samples per trial | Cycle 34 Python median (s) | Cycle 36 Go median (s) |
+| --- | ---: | ---: | ---: |
+| Instance boot to daemon entry | 10 | 13.100 | 7.335 |
+| User-data entry to daemon entry | 10 | 3.395 | 0.275 |
+| Daemon entry to readiness publication | 10 | 2.202 | 0.470 |
+| Child launch submission to ready | 9 | 29.029 | 21.514 |
+| Child launch submission to accepted handoff | 9 | 29.922 | 22.600 |
+| Child launch API submission to return | 9 | 1.170 | 1.153 |
+| Baked image verification in user data | 10 | 0.0162 | 0.0907 |
+| Baked image verification before daemon service start | 10 | 0.0051 | 0.0373 |
+
+Root launch submission to generation 9 accepted handoff fell from **305.155 s**
+to **248.592 s**, a **56.563 s (18.5%)** reduction. Both endpoints were recorded
+by the production bootstrap and handoff paths. Cycle 36's START to root
+submission took **56.125 s**, which precedes the AMI measurement. The
+invocation that handled START began **53.706 s** after the command. Cycle 37
+below compares the rerun against cycle 36 and the recovered cycle 34 START
+timing.
+
+Daemon entry is the application entry marker, before SDK initialization.
+Instance uptime supplies the boot-relative measurements. Several launch and
+readiness intervals rely on UTC clocks on different hosts with no independent
+error bound. Child submission to acceptance uses the predecessor's clock.
+The Go verifier hashes the native executables and archive, so the verifier
+timings compare different manifest contents. SDK construction also covers
+different work in each runtime. This initial comparison used one cycle per
+release. Kernel, init, SDK, and telemetry changed together, limiting attribution
+to any single component.
+
+Both timing collections validated all ten independently inventoried instances,
+with **19,125 Python** and **4,007 Go** timing records and ten completion
+receipts per trial. Cycle 36 recorded ten readiness milestones, nine accepted
+handoffs, and one terminal leaf. The observer sampled a peak of three live
+instances across 33 captures (median cadence 9.51 s). The isolated cold smoke
+verified native ARM64 execution, no Python or cloud-init, and 1,154,744,320
+bytes free on the 2 GiB root.
+
+Private evidence is retained under `.artifacts/python-baseline/`,
+`.artifacts/pure-go-trial/`, `.artifacts/ami/`, and
+`.artifacts/sandbox-release/20261204T205302Z-f5be23e8/` in the candidate
+worktree. The raw records and trial resource identities are excluded from
+source.
+
+Cycle 36 cleanup confirmed all ten instances terminated and all ten volumes,
+network interfaces, and alarms absent. Generation state and the provisioning
+lock were absent. The sandbox returned to READY with propagation disabled and
+the listener enabled. The post-cleanup release verifier passed on launch-template
+version 24. CloudFormation preserved the explicit smoke PASS; EC2 did not return
+serial console output for the isolated smoke instance.
+
+## Cycle 37 — Go AMI rerun with the stream listener already enabled
+
+Cycle 37 reused the Python-free Go AMI, launch-template version 24, and the
+single-successor chain from generation 0 through 9 from cycle 36. The stream
+listener stayed enabled between the two runs. Cycle 37 completed all nine
+handoffs. The root-launch-to-final-handoff interval was **232.635 s**, down
+**15.957 s (6.4%)** from Go cycle 36 and **72.520 s (23.8%)** from Python
+cycle 34.
+
+| Root launch or chain interval | Cycle 34 Python (s) | Cycle 36 Go (s) | Cycle 37 Go (s) |
+| --- | ---: | ---: | ---: |
+| START to Lambda handler for the START record | ~0.865 | 53.706 | 0.482 |
+| Handler entry to root launch submission | 1.626 | 2.420 | 10.689 |
+| START to root launch submission | ~2.492 | 56.125 | 11.171 |
+| Root EC2 RunInstances call | 1.319 | 1.208 | 1.459 |
+| Root launch submission to daemon ready | 36.641 | 32.449 | 37.704 |
+| START to root daemon ready | ~39.132 | 88.574 | 48.875 |
+| Root launch submission to final accepted handoff | 305.155 | 248.592 | 232.635 |
+| START to final accepted handoff | ~307.647 | 304.717 | 243.806 |
+
+Cycle 34's START time was recovered by matching the CONTROL stream event in
+Observer to the Lambda invocation that handled it. That timestamp has
+whole-second resolution. The Go START timestamps were recorded by the operator
+helper immediately before submission. Intervals across the operator, Lambda,
+and EC2 use UTC timestamps with no independently measured clock error bound.
+
+Cycle 36 submitted START 26.46 s after CloudFormation restored the listener.
+The Lambda handled two older records before START, including a first
+invocation that spent 8.59 s in the handler. Lambda's maximum stream record
+age in the launch minute was 87.00 s, versus 6.61 s in cycle 37. Both minutes
+recorded seven throttles at the function level. The older records and higher
+record age point to stream catch-up after the listener update. The metrics
+cannot attribute a particular throttle to START. Cycle 37 checked delivery
+with the listener already enabled. AWS documents that stream polling can take
+several minutes to resume after a listener update. [AWS Lambda and DynamoDB
+Streams](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html)
+
+The bootstrap Lambda uses Python for both AMIs. Cycle 37's START was the
+environment's first invocation and included 8.27 s of SDK imports and initial
+client setup. In cycle 34, an earlier rejected START incurred 8.85 s of
+equivalent setup. The successful START was the fourth invocation and reused
+the clients.
+
+| Interval | Samples | Cycle 37 median (s) | Range (s) |
+| --- | ---: | ---: | ---: |
+| Instance boot to daemon entry | 10 | 6.915 | 3.210–13.150 |
+| User-data entry to daemon entry | 10 | 0.295 | 0.190–1.830 |
+| Daemon entry to readiness publication | 10 | 0.427 | 0.403–0.520 |
+| Child launch submission to ready | 9 | 18.898 | 15.849–25.539 |
+| Child launch submission to accepted handoff | 9 | 20.187 | 16.697–25.477 |
+| Child launch API submission to return | 9 | 1.130 | 1.094–1.242 |
+| Baked image verification in user data | 10 | 0.0846 | 0.0629–1.5647 |
+| Baked image verification before daemon service start | 10 | 0.0361 | 0.0316–0.0393 |
+
+All ten timing receipts validated against independent instance inventory, with
+**3,797 timing records**. Cleanup verified termination of the ten trial
+instances and removal of their ten volumes, interfaces, and alarms. Generation
+state and the provisioning lock were absent. The lifecycle advanced to request
+38 with propagation disabled and launch-template version 24 retained. A
+separate Alpine builder remained active, so the cleanup verification was
+scoped to cycle 37.
+
+Private evidence is retained under `.artifacts/go-bootstrap-rerun/`. The
+`trial/` subdirectory contains the raw timing records, independent inventory,
+clock correlations, timing summaries, and cleanup receipt. The parent
+directory contains the listener change history and the two Lambda metric
+captures. These are individual benchmark runs and do not estimate long-term
+timing variance.

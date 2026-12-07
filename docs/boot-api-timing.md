@@ -128,3 +128,104 @@ as complete. Lost final receipts can obscure exact losses and bias averages towa
 instances that survived long enough to upload; retain available sequence gaps,
 completion counters and upload errors as evidence. Lifecycle safety requirements
 are unchanged by acceptance of diagnostic loss.
+
+## Offline binary-family report (generations 0–9)
+
+Run `python3 scripts/family_timing_report.py report manifest.json records.json`.
+The output is JSON. Use one run's exported timing records, decoded as a JSON
+array in the same format as the receipt verifier. The manifest contains
+`request_id` (string), `instances` (independent inventory mapping binary paths
+such as `r` and `r01` to EC2 instance IDs), `root_submit_epoch_seconds` from
+the matching bootstrap submission log, and `clock_error_seconds` (a defensible
+upper bound on each endpoint's wall-clock error, including timestamp precision).
+Use null for unknown root submission or clock accuracy. The root boundary is
+submission of the seed stack's CreateStack request. Reconciliation leaves an
+unknown original submission time null. Keep inputs and reports private.
+
+Each interior node queues up to two first launch submissions, successful launch
+returns, and accepted ownership transfers. Each node also records first successful
+readiness publication, and a leaf records its terminal state update. Publication
+and acceptance timestamps are client observations after successful writes.
+Recovery of an already-owned child does not synthesize a fresh acceptance.
+Records carry the exporter identity and the subject path. The kernel/cloud-init snapshots described below are enabled in this source release. Formatting and uploading new
+daemon milestones run on the existing bounded exporter worker.
+Set `CLOUD_GLIDER_FAMILY_MILESTONES=0` before daemon startup for baseline
+collection with the existing telemetry enabled.
+
+The report includes 1,022 possible hops, 511 paired sibling comparisons and
+512 branches. It takes the earliest observation of each milestone and rejects
+conflicting duplicate record IDs. Per-stage distributions compare each node's
+median within the stage, with both instance and event counts. Repeated SDK calls
+are grouped by operation. Intervals with absent or reversed endpoints are omitted.
+Generation completion requires all expected acceptances (first readiness at the
+root). Branch totals require nine measured hops, with the root's readiness
+starting the first. The end-to-end interval ends at first confirmed LEAF.
+Receipt loss and missing streams remain visible. A pass requires coverage and
+receipt validation; near a limit the clock bound can make a verdict undetermined.
+
+For overhead, use `python3 scripts/family_timing_report.py overhead pairs.json`.
+Supply an array of at least two matched trial pairs. Each pair has `baseline`
+and `instrumented` maps from all 1,022 non-root paths to elapsed hop seconds.
+Measure both arms independently using identical observation boundaries and
+precision. Match image, instance type, placement, workload and observer cadence.
+Hops share ancestors within a run. This is a descriptive comparison across
+the supplied trials. The increase in pooled median must be strictly below 1%
+of baseline median and the increase in nearest-rank p95 strictly below one
+second. Local exporter measurements do not establish production hop overhead.
+
+## Optional startup and validation-read experiments
+
+The launch-template, inherited seed/successor, and legacy generation user-data
+paths capture `user_data_entry` using shell builtins before configuration or
+Python startup. The verifier replays the original epoch and uptime into its
+bounded timing spool. Missing or invalid timestamps produce no marker; the
+marker has no duration and must not be counted as a completed phase. A failure
+before verification can lose it. Existing images do not gain this marker.
+
+`scripts/profile_timing_records.py records.json --expected-instances instances.json`
+produces a read-only, explicitly unvalidated partial profile from retained JSON
+and independently expected instance IDs. It reports duration sample counts,
+instance coverage, absent identities and completion-receipt counters. It rejects
+foreign identities and conflicting duplicate record IDs. Missing durations remain
+missing. This profiler does not replace strict receipt validation.
+
+The optional startup import split and bounded two-read overlap are documented in
+[the experiment runbook](read-overlap-experiment.md). Serial validation remains
+the default in both the executable and baked unit; activation requires explicit
+selection in a reviewed immutable startup configuration. No trial is part of
+this source reconciliation.
+
+## Early boot profiles
+
+The diagnostic exporter records two `boot_profile` snapshots, when its worker
+starts and five seconds after the first collection finishes. This is read-only
+work on the existing export thread: readiness, launch, handoff and retirement do
+not await it. The worker does not wait for a future snapshot during shutdown.
+Four subprocesses each have a 0.7-second deadline and bounded output; status JSON
+is limited to 64 KiB. Collection elapsed time is itself recorded. Collection can
+consume CPU and delay diagnostic uploads; it is not free instrumentation.
+
+Snapshots retain systemd manager boot timestamps, start/exit/activation timestamps
+and states for an explicit set of boot units, selected kernel journal milestones,
+cloud-init `/var/lib/cloud/data/status.json` stage start/finish times and error counts, and available
+`systemd-analyze time` component durations. Raw journals, kernel command lines,
+service environments, cloud-init user data and error text are never exported.
+Unavailable sources and stages still in progress remain explicit. Inactive or
+missing units do not acquire invented zero durations.
+
+`value_seconds` for manager and unit timestamps is systemd's monotonic boot
+time. Kernel milestones use the kernel source timestamp
+`_SOURCE_MONOTONIC_TIMESTAMP`, never journal receipt time; missing source clocks
+remain unavailable. Cloud-init `start_seconds`/`finish_seconds` preserve the
+status file's reported clock (`clock=cloud_init_reported`), which can vary by
+cloud-init version. Use their same-stage difference for duration; do not treat
+them as Unix epoch timestamps. Snapshot `timestamp` and `boot_elapsed_seconds`
+permit approximate boot/UTC conversion; EC2 launch/guest UTC differences still
+have an unknown clock error.
+Systemd unit intervals can overlap and represent elapsed service execution or
+activation, not CPU time. Never sum all unit durations into boot time.
+
+The coordinated release now reconciles only the launch template's UserData from
+the reviewed source, preserving its other live properties. Its completion gate
+checks that source and both root entry-marker variables against the numeric pin.
+This closes the earlier source/deployment gap that omitted the root shell marker.

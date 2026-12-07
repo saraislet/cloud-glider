@@ -1,5 +1,10 @@
 # Direct EC2 propagation
 
+New source supports independently propagating single/binary EC2 families with
+inherited configuration. See [the family runbook](independent-ec2-families.md) and
+[decision 0023](decisions/0023-independent-inherited-ec2-families.md). This is not
+deployed; existing cycles and the historical release receipts below are unchanged.
+
 This runbook applies only to explicitly initialized `ec2` cycles in the `cloud-glider` repository. The legacy CloudFormation backend and its templates remain available. The retained infrastructure, persistent launch template and seed remain operator-managed CloudFormation resources. Per-generation successors and retirement use EC2 APIs.
 
 ## Offline activation
@@ -86,3 +91,14 @@ The subsequent source-only [functional readiness change](ec2-functional-readines
 implements operator-approved decision 0021 and replaces the EC2 two-heartbeat wait
 with successor-produced capability proof; it is not deployed. Heartbeat telemetry
 retains its configured spacing, independently of functional proof refresh.
+
+## Private trial automation
+
+Use the implemented `scripts/trial_receipt.py preflight`, `capture`, and `verify`
+commands in [the trial evidence runbook](trial-cleanup-and-ami-retention.md#implemented-private-evidence-commands).
+Capture exact resource IDs and evidence before supported cleanup, then verify
+fresh resource/state readback afterward. STOP alone is not cleanup. The tool
+performs read-only AWS calls, preserves owner-only ignored receipts, and leaves
+missing evidence, incomplete cleanup and retained exceptions explicit. Live
+trials, cleanup writes, deployment and AMI retention changes still require their
+existing operator authorization; the tool adds no scheduled deletion workflow.

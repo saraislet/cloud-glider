@@ -1,0 +1,36 @@
+{
+  "date": "2026-10-05",
+  "run": "F",
+  "cycle": "16",
+  "generation_range": [
+    0,
+    9
+  ],
+  "observed_instances": 10,
+  "handoffs": 9,
+  "handoff_mean_seconds": 30.934888892703587,
+  "handoff_median_seconds": 29.941999912261963,
+  "handoff_range_seconds": [
+    28.032000064849854,
+    34.5699999332428
+  ],
+  "initial_to_final_ownership_seconds": 278.4140000343323,
+  "launch_to_ownership_mean_seconds": 29.249199986457825,
+  "launch_to_ownership_samples": 10,
+  "sampled_live_peak": 3,
+  "sampling_cadence_median_seconds": 2.0042359828948975,
+  "sampling_cadence_max_seconds": 2.005547046661377,
+  "receipt_coverage": {
+    "complete_receipts": 10,
+    "dropped": 0,
+    "upload_errors": 0,
+    "posttermination_sequence_digest_and_boot_context_validation": true
+  },
+  "collection": {
+    "expected_instances": 10,
+    "captured_instances": 10,
+    "captured_records": 1930,
+    "invalid_identity_records": 0,
+    "conflicting_duplicates": 0
+  }
+}

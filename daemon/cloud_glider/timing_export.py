@@ -7,9 +7,9 @@ import threading
 import time
 import uuid
 
-EVENTS = {'boot_timing', 'api_timing', 'phase_timing'}
-FIELDS = {'event', 'phase', 'service', 'operation', 'duration_seconds', 'outcome',
-          'boot_context', 'startup_invocation', 'error_code', 'dry_run', 'timestamp', 'started_at', 'boot_elapsed_seconds'}
+EVENTS = {'boot_timing', 'api_timing', 'phase_timing', 'family_milestone', 'boot_profile'}
+FIELDS = {'snapshot', 'unit', 'property', 'value_seconds', 'clock', 'active_state', 'sub_state', 'start_seconds', 'finish_seconds', 'start_epoch_seconds', 'finish_epoch_seconds', 'error_count', 'node_path', 'subject_instance_id', 'event', 'phase', 'service', 'operation', 'duration_seconds', 'outcome',
+          'boot_context', 'startup_invocation', 'error_code', 'dry_run', 'timestamp', 'started_at', 'boot_elapsed_seconds', 'ec2_state', 'retiring', 'inspected_instance_id', 'mismatch_fields'}
 
 
 def sanitize(raw):
@@ -30,14 +30,20 @@ def sanitize(raw):
 
 class Exporter:
     def __init__(self, client, group, stream, identity, *, capacity=2048,
-                 max_bytes=2*1024*1024, batch_count=32, interval=.2):
+                 max_bytes=2*1024*1024, batch_count=32, interval=.2, boot_profile=None):
+        self.boot_profile = boot_profile
+        self.profile_snapshot = 0
+        self.profile_due = 0
         self.client, self.group, self.stream = client, group, stream
         self.identity = dict(identity)
         self.producer = uuid.uuid4().hex
         self.queue = queue.Queue(capacity)
+        # Each family emits at most nine distinct milestones per process.
+        # Serialize these on the existing worker, outside the lifecycle thread.
+        self.milestones = queue.Queue(16)
         self.lock = threading.Lock()
         self.max_bytes, self.bytes = max_bytes, 0
-        self.accepted = self.dropped = self.uploaded = self.errors = 0
+        self.accepted = self.dropped = self.uploaded = self.errors = self.upload_retries = 0
         self.digest = hashlib.sha256()
         self.batch_count, self.interval = min(batch_count, 32), interval
         self.sealed = threading.Event()
@@ -45,6 +51,13 @@ class Exporter:
         self.closed = False
         self.thread = threading.Thread(target=self._run, name='timing-export', daemon=True)
         self.thread.start()
+
+    def milestone(self, record):
+        try:
+            self.milestones.put_nowait(record)
+        except queue.Full:
+            with self.lock:
+                self.dropped += 1
 
     def enqueue(self, raw):
         return self._enqueue(raw)
@@ -80,12 +93,23 @@ class Exporter:
 
     def _upload(self, messages):
         events = [{'timestamp': int(time.time()*1000), 'message': m} for m in messages]
-        # Exactly one SDK attempt: retries/transport timeout are configured on the
-        # dedicated client. Never log the request, response or exception text.
-        response = self.client.put_log_events(logGroupName=self.group,
-            logStreamName=self.stream, logEvents=events)
-        if response.get('rejectedLogEventsInfo'):
-            raise ValueError('RejectedTimingBatch')
+        # Retry only within the diagnostic worker, never the lifecycle thread.
+        # An ambiguous transport result may duplicate records; record_id permits
+        # exact deduplication by the collection verifier.
+        for attempt in range(3):
+            try:
+                response = self.client.put_log_events(logGroupName=self.group,
+                    logStreamName=self.stream, logEvents=events)
+                if response.get('rejectedLogEventsInfo'):
+                    raise ValueError('RejectedTimingBatch')
+                return
+            except ValueError:
+                raise  # Rejected event content will not improve with retries.
+            except Exception:
+                if attempt == 2:
+                    raise
+                self.upload_retries += 1
+                time.sleep(.05 * 2 ** attempt)
 
     def _run(self):
         try:
@@ -101,6 +125,24 @@ class Exporter:
                     self.errors += 1
                     return
             while True:
+                # Diagnostic work stays on this worker, never the lifecycle path.
+                # Do not hold shutdown open to wait for a future snapshot.
+                if (self.boot_profile is not None and self.profile_snapshot < 2
+                        and not self.sealed.is_set() and time.monotonic() >= self.profile_due):
+                    try:
+                        for record in self.boot_profile(self.profile_snapshot):
+                            self._enqueue(record, initialization=True)
+                    except Exception:
+                        self._enqueue(dict(event='boot_profile', phase='boot_profile_collection',
+                            snapshot=self.profile_snapshot, outcome='UNAVAILABLE'), initialization=True)
+                    self.profile_snapshot += 1
+                    self.profile_due = time.monotonic() + 5
+                while True:
+                    try:
+                        milestone = self.milestones.get_nowait()
+                    except queue.Empty:
+                        break
+                    self._enqueue(milestone, initialization=True)
                 batch = []
                 deadline = time.monotonic() + self.interval
                 while len(batch) < self.batch_count:
@@ -119,12 +161,13 @@ class Exporter:
                         self.uploaded += len(batch)
                     except Exception:
                         self.errors += 1
-                if self.sealed.is_set() and self.queue.empty():
+                if self.sealed.is_set() and self.queue.empty() and self.milestones.empty():
                     with self.lock:
                         marker = {**self.identity, 'schema_version': 2,
                             'event': 'timing_collection_complete', 'producer_id': self.producer,
                             'accepted': self.accepted, 'uploaded': self.uploaded,
                             'dropped': self.dropped, 'upload_errors': self.errors,
+                            'upload_retries': self.upload_retries,
                             'sha256': self.digest.hexdigest(),
                             'complete': self.dropped == 0 and self.errors == 0 and self.uploaded == self.accepted}
                     try:

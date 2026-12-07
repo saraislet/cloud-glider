@@ -1,0 +1,86 @@
+{
+  "data": {
+    "IamInstanceProfile": {
+      "Name": "cloud-glider-sandbox-daemon"
+    },
+    "BlockDeviceMappings": [
+      {
+        "DeviceName": "/dev/sda1",
+        "Ebs": {
+          "Encrypted": true,
+          "DeleteOnTermination": true,
+          "VolumeSize": 2,
+          "VolumeType": "gp3"
+        }
+      }
+    ],
+    "NetworkInterfaces": [
+      {
+        "AssociatePublicIpAddress": true,
+        "DeleteOnTermination": true,
+        "DeviceIndex": 0,
+        "Groups": [
+          "sg-11111111111111111"
+        ],
+        "SubnetId": "subnet-11111111111111111"
+      }
+    ],
+    "ImageId": "ami-11111111111111111",
+    "InstanceType": "t4g.micro",
+    "Monitoring": {
+      "Enabled": false
+    },
+    "UserData": "Zml4dHVyZQ==",
+    "TagSpecifications": [
+      {
+        "ResourceType": "instance",
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "cloud-glider"
+          },
+          {
+            "Key": "environment",
+            "Value": "sandbox"
+          },
+          {
+            "Key": "owner",
+            "Value": "operator"
+          },
+          {
+            "Key": "purpose",
+            "Value": "generation-compute"
+          }
+        ]
+      },
+      {
+        "ResourceType": "volume",
+        "Tags": [
+          {
+            "Key": "project",
+            "Value": "cloud-glider"
+          },
+          {
+            "Key": "environment",
+            "Value": "sandbox"
+          },
+          {
+            "Key": "owner",
+            "Value": "operator"
+          },
+          {
+            "Key": "purpose",
+            "Value": "generation-compute"
+          }
+        ]
+      }
+    ],
+    "MetadataOptions": {
+      "HttpTokens": "required",
+      "HttpPutResponseHopLimit": 1,
+      "HttpEndpoint": "enabled",
+      "InstanceMetadataTags": "enabled"
+    }
+  },
+  "sha256": "ff7e0e37b529938df91d16c81cb622623968622e53b4e700276dd2401e1b33e5"
+}

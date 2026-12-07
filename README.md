@@ -1,5 +1,16 @@
 # Cloud Glider
 
+The current source includes a [native Go daemon](docs/go-daemon.md) for inherited
+EC2 families, with modular AWS SDK clients and the existing lifecycle fences.
+Its deployment and live validation require the complete AMI release process;
+source support alone is not evidence of a verified release.
+
+Source now includes live-agent support for inherited single-successor and binary
+EC2 families. Deployment requires a matching rebuilt AMI, immutable artifacts,
+reviewed launch-template pins and bootstrap update. See
+[independent EC2 families](docs/independent-ec2-families.md). No AWS deployment or
+live binary propagation test has been performed for this source change.
+
 This is a sanitized source copy. Read [public repository preparation](docs/public-repository.md) before deployment; historical recovery artifacts are examples only.
 
 Cloud Glider is a deliberately self-propagating EC2 compute pattern. Each
@@ -62,6 +73,10 @@ through generation `2`.
   the private policy renderer and reviewed rollout procedure.
 
 ## Operator controls
+
+Select a human task identity using the profiles in
+[the operator identity runbook](docs/operator-identities.md). Existing access is
+retained until replacement assumption and operational paths are validated.
 
 Use `CONTROL/GLOBAL`: set one Boolean `start_requested`, `stop_requested`, or
 `cleanup_requested` to true. Refresh `operation_status` and `last_result` in the
@@ -186,3 +201,7 @@ and the separate historical deployed release.
 Direct EC2 propagation is available as an explicit offline transition. See [the EC2 runbook](docs/ec2-propagation.md) and decision 0019. Existing CloudFormation cycles retain their current behavior.
 
 For the coordinated agent-to-daemon release, follow [the migration runbook](docs/daemon-migration.md).
+
+The prepared [audit-table split](docs/audit-table-migration.md) moves propagation
+and release audit records into a separate table during a reviewed offline rollout.
+The preparation scripts never submit AWS requests.
