@@ -29,10 +29,12 @@ volume/interface removal. It incurs one short t4g.micro run. Keep its private
 `.artifacts/direct-bootstrap-smoke-*/` receipts. Run the normal release verifier
 again afterward to retain proof that pins agree and propagation is disabled.
 
-A timeout, unknown launch result or inventory conflict is NEEDS_ATTENTION. Keep
-LOCK/PROVISIONING, CREATING status and closed cleanup gates while reconciling the
-exact client token. Never clear a marker just because DescribeInstances returned
-nothing: an accepted request may still be in flight. Do not use a new request ID
+During cleanup, a root provisioning marker can be released when an exact EC2
+client-token lookup verifies the instance against the cycle, root path, and
+pinned launch template. Cleanup writes inventory, settles the bootstrap
+request, and removes the marker in one transaction. Missing or conflicting
+evidence keeps the marker and launch gates closed. After bounded retries,
+cleanup reports the blocker in NEEDS_ATTENTION. Do not use a new request ID
 to bypass an ambiguous submission. Preserve EmergencyHold until operator recovery.
 
 Timing retains `root_submit_epoch_seconds`, now sampled immediately before

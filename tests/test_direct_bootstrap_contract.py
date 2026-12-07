@@ -68,7 +68,11 @@ class DirectBootstrapContractTests(unittest.TestCase):
         f = test_cleanup.CleanupTests()
         f.setUp()
         f.request['status'] = {'S': 'CREATING'}
-        with self.assertRaisesRegex(RuntimeError, 'Unsettled bootstrap'): f.step()
+        f.step()
+        f.request['cleanup_started_at'] = {'N': '0'}
+        with patch.object(test_cleanup.controller.time, 'time', return_value=280):
+            with self.assertRaisesRegex(RuntimeError, 'Unsettled bootstrap'):
+                test_cleanup.controller.cleanup_step(f.request, f.ddb, f.ec2, f.env)
         f.ec2.terminate_instances.assert_not_called()
         self.assertEqual(f.request['cleanup_status'], {'S': 'NEEDS_ATTENTION'})
 
