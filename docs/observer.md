@@ -9,25 +9,50 @@ The original CSS typo corrected before hosting is also corrected locally.
 
 ## Start the observer
 
-Run these commands from the root of your `cloud-glider` checkout. There is no
-separate launcher script; the entry point is the `observer.server` Python module.
+Run these commands from the root of your main `cloud-glider` checkout. Adjust
+the path if you cloned the repository elsewhere. The server loads the UI files
+from the checkout where you run the `observer.server` module.
 
-Create the environment once for that checkout:
+Create the Python environment once for this checkout if `.venv/bin/python`
+is missing. The `.venv` path is relative to the checkout.
 
 ```sh
+cd "$HOME/Documents/src/cloud-glider"
 python3 -m venv .venv
 .venv/bin/pip install -r observer/requirements.txt
 ```
 
 Use the existing read-only `glider-observe` role profile described in
 [operator-identities.md](operator-identities.md). Refresh its source SSO session
-when needed, verify the caller, and start the server:
+when needed and verify the caller. To start with an existing recording from
+another checkout, use the launch command in the next section.
 
 ```sh
 aws sso login --profile glider-access
 aws sts get-caller-identity --profile glider-observe
 .venv/bin/python -m observer.server --profile glider-observe --region us-west-2
 ```
+
+### Reuse an existing SQLite recording
+
+By default, Observer uses `.observer/events.sqlite3` relative to the directory
+where you start it. To keep your run history when moving from another checkout,
+pass the absolute path to that checkout's recording with `--database`. Stop
+the previous Observer before starting this one so that only one server uses the
+recording. Replace the example path with the actual path to your recording.
+
+```sh
+cd "$HOME/Documents/src/cloud-glider"
+recording="$HOME/path/to/previous/cloud-glider/.observer/events.sqlite3"
+if [ -f "$recording" ]; then
+  .venv/bin/python -m observer.server --profile glider-observe \
+    --region us-west-2 --database "$recording"
+else
+  printf 'Observer recording not found: %s\n' "$recording" >&2
+fi
+```
+
+### Open the UI and start collection
 
 Leave that terminal running. Open <http://127.0.0.1:8000> and click **Start
 observer** to enable AWS reads. Starting the server alone leaves collection
@@ -59,11 +84,8 @@ curl --fail --silent --show-error -X POST \
 
 Click **Stop observer** to pause reads while keeping the UI available. Press
 **Ctrl-C** in the server terminal to stop both serving and collection. Before
-starting another server, check the status URL: if it responds, an observer is
-already using port 8000. Stop that process before restarting. Restart from the
-same checkout to reuse `.observer/events.sqlite3`, or pass `--database` with the
-path to the recording you intend to reuse. Only one collector may use a recording
-at a time.
+starting another server, check the status URL. If it responds, an Observer is
+already using port 8000. Stop that process before restarting.
 
 No agent, bootstrap, lifecycle, EC2, IAM, or CloudFormation mutation API is used. Credentials
 stay in Boto3's existing profile provider chain. No credentials are stored in
