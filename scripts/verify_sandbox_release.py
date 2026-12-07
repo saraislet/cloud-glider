@@ -14,6 +14,7 @@ from scripts.shared_ami_release import STACK_PARAMS, resolve
 from scripts.validate_baked_ami import validate as validate_image
 from scripts.startup_data import startup_config
 from scripts.release_sandbox import generation_template_url, bootstrap_definition, source_definition, ROOT
+from bootstrap.handler import snapshot
 
 
 def require(condition, message):
@@ -180,8 +181,7 @@ def main():
     if a.from_control:
         if a.release_id or any(getattr(a, field) for field in fields) or a.smoke_console:
             p.error('--from-control supplies all release pins')
-        selected_control = d.get_item(TableName='cloud-glider-sandbox-state',
-            Key={'PK': {'S': 'CONTROL'}, 'SK': {'S': 'GLOBAL'}}, ConsistentRead=True)['Item']
+        selected_control = snapshot(d, 'cloud-glider-sandbox-state')[0]
         for arg, field in zip(fields, ('approved_image_id', 'template_build_id', 'daemon_artifact_sha256', 'smoke_stack_id')):
             setattr(a, arg, selected_control[field]['S'])
         a.smoke_signal = True
@@ -202,10 +202,8 @@ def main():
         image_field = STACK_PARAMS['cloud-glider-sandbox' + suffix]
         require(params.get(image_field) == a.image_id, 'Stack image pin differs: ' + suffix)
         stacks[suffix] = stack
-    def get(pk, sk='GLOBAL'):
-        return d.get_item(TableName='cloud-glider-sandbox-state',
-                          Key={'PK': {'S': pk}, 'SK': {'S': sk}}, ConsistentRead=True).get('Item', {})
-    control, request = get('CONTROL'), get('BOOTSTRAP', 'REQUEST')
+    state = snapshot(d, 'cloud-glider-sandbox-state')
+    control, current, hold, request = state
     verify_template_approvals(stacks, control)
     templates = []
     for suffix in ('-bootstrap', '-boundaries'):
@@ -213,7 +211,6 @@ def main():
         templates.append(json.loads(body) if isinstance(body, str) else body)
     bootstrap_digest = verify_bootstrap_contract(*templates)
     require(selected_control is None or selected_control == control, 'CONTROL changed during collection')
-    current, hold = get('CURRENT'), get('HOLD', 'ACTIVE')
     out = {x['OutputKey']: x['OutputValue'] for x in stacks['-launch-template']['Outputs']}
     require(control['launch_template_id']['S'] == out['LaunchTemplateId'] and
             control['launch_template_version']['S'] == out['LaunchTemplateVersion'], 'Numeric template pin differs')
@@ -252,8 +249,7 @@ def main():
         require(result['go_build']['source_commit'] == a.source_commit, 'Native Go source differs')
         require(control.get('configuration_inheritance')=={'BOOL':True}, 'Native Go release requires inherited configuration')
     # Re-read mutable controls after collection; never publish stale idle proof.
-    require(control == get('CONTROL') and request == get('BOOTSTRAP', 'REQUEST') and
-            current == get('CURRENT') and hold == get('HOLD', 'ACTIVE'), 'State changed during validation')
+    require(state == snapshot(d, 'cloud-glider-sandbox-state'), 'State changed during validation')
     receipt = {'status': 'SANDBOX_PROPAGATION_READY', 'bootstrap_backend': 'ec2',
                'bootstrap_source_sha256': bootstrap_digest, 'verified_at': datetime.now(timezone.utc).isoformat(),
                'identity': identity['Arn'], 'image_id': a.image_id, 'source_commit': a.source_commit,

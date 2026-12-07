@@ -2,6 +2,10 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const elements=new Map(),timers=[];
 function element(id){if(!elements.has(id))elements.set(id,{id,children:[],value:'1',textContent:'',innerHTML:'',dataset:{},style:{},classList:{toggle(){},add(){}},addEventListener(){},append(child){child.remove();child.parent=this;this.children.push(child);},insertBefore(child,before){child.remove();child.parent=this;const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);},remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}},replaceChildren(){for(const child of [...this.children])child.remove();},setAttribute(){},click(){return this.onclick?.();}});return elements.get(id);}
+function timingValues(id){return element(id).children.slice(1).map(cell=>cell.textContent);}
+for(const id of ['creationTiming','generationTiming']){
+ for(let column=0;column<5;column++)element(id).append(element(id+column));
+}
 const context={console,Map,Set,Date,Number,String,Math,Array,JSON,Error,URL,Blob,performance:{now:()=>0},location:{href:'http://127.0.0.1:8000/',origin:'http://127.0.0.1:8000'},
  document:{getElementById:element,createElement:()=>element('made'+Math.random()),createDocumentFragment:()=>({append(){}}),querySelectorAll:()=>[],documentElement:{style:{setProperty(){}}}},
  EventSource:class {close(){this.closed=true;}},setInterval:(fn,ms)=>timers.push({fn,ms}),
@@ -40,7 +44,7 @@ const run=s=>vm.runInContext(s,context);
  run('stream.onerror()');await timers.find(t=>t.ms===3000).fn();
  assert.equal(element('source').textContent,'LIVE · RECONNECTING','backend status cannot mask SSE reconnect');
  run("items.clear();apply({instance_id:'11:a',request_id:'11',generation:0,state:'TERMINATED',timestamp:'2026-10-03T00:00:10Z',created_at:'2026-10-03T00:00:00Z',terminated_at:'2026-10-03T00:00:10Z'})");
- assert.equal(run('runDuration([...items.values()]).elapsed'),10000,'completed clock freezes');
+ assert.equal(run('runDuration([...items.values()]).elapsed'),0,'a single launch has zero launch span');
  assert.equal(run("items.get('11:a').terminated_at"),'2026-10-03T00:00:10Z','preserve termination snapshot clock');
  assert.equal(run('runDuration([...items.values()]).completed'),true);
  assert.equal(run("runKey(items.get('11:a'))"),'11','run identity grouping');
@@ -56,6 +60,33 @@ const run=s=>vm.runInContext(s,context);
  picker.value='12';picker.onchange();
  assert.equal(run('selectedRun'),'12','switch back to latest run');
  assert(element('runSummary').textContent.includes('1 active'),'latest run metrics');
+ // Feed snapshots include timestamps for completed instances and may have gaps.
+ const at=seconds=>new Date(Date.UTC(2026,9,3,0,0,seconds)).toISOString();
+ const timed=(id,generation,created,ready,parent_id)=>({
+   instance_id:'12:'+id,request_id:'12',generation,parent_id,
+   timestamp:at(40),state:ready===undefined?'BOOTING':'TERMINATED',
+   created_at:at(created),ready_at:ready===undefined?undefined:at(ready)
+ });
+ context.timingFeed=JSON.stringify({instances:[
+   {instance_id:'11:a',request_id:'11',generation:1,state:'READY',timestamp:at(8)},
+   timed('root',0,0,10),
+   timed('left',1,12,22,'12:root'),
+   timed('right',1,14,34,'12:root'),
+   timed('pending',2,36,undefined,'12:left'),
+   timed('reversed',2,30,20,'12:left'),
+   timed('other-run-parent',2,18,28,'11:a'),
+   {instance_id:'12:ready-only',request_id:'12',generation:2,state:'READY',timestamp:at(40)}
+ ]});
+ run("$('connect').click();stream.onmessage({data:timingFeed})");
+ assert.deepEqual(timingValues('creationTiming'),['10.0s','10.0s','18.5s','4']);
+ assert.deepEqual(timingValues('generationTiming'),['18.0s','12.6s','23.4s','2']);
+ assert.equal(element('clock').textContent,'36.0s','launch span ends at the last launch in the highest generation');
+ run("apply({instance_id:'12:pending',state:'TERMINATED',timestamp:'2026-10-03T00:03:00Z'});render()");
+ assert.equal(element('clock').textContent,'36.0s','termination leaves the launch span fixed');
+
+ picker.value='11';picker.onchange();
+ assert.deepEqual(timingValues('creationTiming'),['—','—','—','0'],'missing run clears timing');
+ assert.deepEqual(timingValues('generationTiming'),['—','—','—','0'],'no ready parent/child pair');
  // Exercise automatic selection through the real SSE handler, including reconnect snapshots.
  const liveNode=(id,state='READY')=>({event_id:'run-'+id,instance_id:id+':node',request_id:id,
    generation:0,state,timestamp:'2026-10-03T00:00:20Z'});
@@ -92,5 +123,5 @@ const run=s=>vm.runInContext(s,context);
  run("changeMode('live');$('connect').click()");
  send({instances:[liveNode('10')]});
  assert.equal(picker.value,'10','entering Live resets the previous feed run watermark');
- console.log('PASS: simulation, bounded fan-out, pinned lineage, ancestor timing, replay rewind, deduplication, JSONL import, disconnect state, SSE snapshot replacement, automatic live run selection');
+ console.log('PASS: simulation, bounded fan-out, pinned lineage, ancestor and run timing, replay rewind, deduplication, JSONL import, disconnect state, SSE snapshot replacement, automatic live run selection');
 })().catch(e=>{console.error(e);process.exitCode=1;});

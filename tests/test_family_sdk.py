@@ -249,6 +249,73 @@ class FamilySdkTests(unittest.TestCase):
         with self.assertRaises(TransientFailure): self.gateway.submit_child(spec)
         self.assertIn('launch_rejected', str(self.calls[-1]))
 
+    def test_quota_rejection_settles_token_and_fences_owner_in_one_transaction(self):
+        from cloud_glider.inherited import specification
+        spec = specification(self.cfg, "r0", self.cfg.instance_id, "handoff-r0")
+        for code in ("VcpuLimitExceeded", "Client.VcpuLimitExceeded"):
+            with self.subTest(code=code):
+                self.response = {"_code": code}
+                self.calls.clear()
+                with self.assertRaisesRegex(TransientFailure, "definitively rejected"):
+                    self.gateway.submit_child(spec)
+                self.assertEqual([operation for _, operation, _ in self.calls],
+                                 ["run_instances", "transact_write_items"])
+                gate, submission, owner = self.calls[-1][2]["TransactItems"]
+                self.assertIn({"S": "QUIESCING"}, gate["ConditionCheck"]["ExpressionAttributeValues"].values())
+                submission = submission["Update"]
+                self.assertEqual(submission["Key"], self.gateway.node_key("r0", "SUBMISSION"))
+                self.assertIn("settled = :yes", submission["UpdateExpression"])
+                self.assertIn("attribute_not_exists(instance_id)", submission["ConditionExpression"])
+                self.assertEqual(submission["ExpressionAttributeValues"][":token"], {"S": spec["client_token"]})
+                self.assertEqual(submission["ExpressionAttributeValues"][":id"], {"S": self.cfg.request_id})
+                self.assertEqual(submission["ExpressionAttributeValues"][":code"], {"S": "VcpuLimitExceeded"})
+                self.assertEqual(owner["Update"]["Key"], self.gateway.node_key("r"))
+                self.assertEqual(owner["Update"]["ExpressionAttributeValues"][":limited"], {"S": "QUOTA_LIMITED"})
+
+    def test_quota_rejection_retries_the_same_receipt_after_lost_write_response(self):
+        from cloud_glider.inherited import specification
+        spec = specification(self.cfg, "r0", self.cfg.instance_id, "handoff-r0")
+        self.gateway._call = Mock(return_value={"_code": "VcpuLimitExceeded"})
+        self.gateway.transact = Mock(side_effect=[TransientFailure("receipt response lost"), None])
+        with patch("cloud_glider.family_sdk.time.sleep"):
+            with self.assertRaisesRegex(TransientFailure, "definitively rejected"):
+                self.gateway.submit_child(spec)
+        self.gateway._call.assert_called_once()
+        first, retry = self.gateway.transact.call_args_list
+        self.assertEqual(first, retry)
+        self.assertTrue(first.kwargs["bookkeeping"])
+
+    def test_quota_rejection_is_never_replayed(self):
+        from cloud_glider.inherited import specification
+        spec = specification(self.cfg, "r0", self.cfg.instance_id, "handoff-r0")
+        self.gateway.get_node_item = Mock(return_value={
+            "token": spec["client_token"], "request_id": self.cfg.request_id,
+            "settled": True, "launch_rejected": True, "launch_rejection_code": "VcpuLimitExceeded",
+        })
+        with self.assertRaisesRegex(TransientFailure, "definitively rejected"):
+            self.gateway.launch_child(spec)
+        self.assertEqual(self.calls, [])
+
+    def test_quota_termination_is_fenced_and_only_targets_self(self):
+        owner = {"request_id": self.cfg.request_id, "instance_id": self.cfg.instance_id,
+                 "owner": self.cfg.instance_id, "configuration_sha256": self.gateway.configuration_sha256,
+                 "status": "QUOTA_LIMITED"}
+        instance = {"InstanceId": self.cfg.instance_id, "State": {"Name": "running"}}
+        self.gateway.describe_instance = Mock(return_value=instance)
+        self.gateway.verify_instance = Mock()
+        self.gateway.terminate_instance = Mock()
+        with self.assertRaisesRegex(SafetyViolation, "owner identity changed"):
+            self.gateway.terminate_quota_limited_self({**owner, "request_id": "other"})
+        self.gateway.terminate_instance.assert_not_called()
+        self.gateway.terminate_quota_limited_self(owner)
+        self.gateway.verify_instance.assert_called_once_with(instance, self.gateway.own_spec(), retiring=True)
+        self.gateway.terminate_instance.assert_called_once_with(self.cfg.instance_id)
+        self.assertEqual(self.calls[-1][2]["TransactItems"][-1]["ConditionCheck"]["Key"],
+                         self.gateway.node_key("r"))
+        instance["State"]["Name"] = "shutting-down"
+        self.gateway.terminate_quota_limited_self(owner)
+        self.assertEqual(self.gateway.terminate_instance.call_count, 1)
+
     def test_throttle_receipt_retries_bookkeeping_without_relaunch(self):
         from cloud_glider.inherited import specification
         spec = specification(self.cfg, 'r0', self.cfg.instance_id, 'handoff-r0')

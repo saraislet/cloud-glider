@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.request_bootstrap import approval_matches, fingerprint
 from scripts.shared_ami_release import verify_evidence
 from scripts.startup_data import startup_config
+from bootstrap.handler import CONFIGURATION_FIELDS, SplitControl, configuration_table, control_state, snapshot as state_snapshot
 
 STACKS = {
     'foundation': ('cloud-glider-sandbox', 'AllowedImageId', 'release'),
@@ -265,12 +266,12 @@ class Release:
             output.write('\n')
 
     def snapshot(self):
-        # One atomic read prevents mixing CONTROL and BOOTSTRAP from different promotions.
-        keys = [self.config['control']['key'], {'PK': 'CURRENT', 'SK': 'GLOBAL'},
-                {'PK': 'HOLD', 'SK': 'ACTIVE'}, self.config['bootstrap']['key']]
-        result = self.ddb.transact_get_items(TransactItems=[{'Get': {'TableName': self.table,
-            'Key': {k: {'S': v} for k, v in key.items()}}} for key in keys])
-        return [entry.get('Item', {}) for entry in result['Responses']]
+        result = state_snapshot(self.ddb, self.table)
+        control = result[0]
+        if isinstance(control, SplitControl):
+            error = control.configuration_error()
+            require(error is None, error)
+        return result
 
     def idle(self):
         snapshot = self.snapshot()
@@ -306,9 +307,21 @@ class Release:
 
     def transaction(self, snapshot, changes, request_changes=None, remove_request=()):
         control, current, hold, request = snapshot
-        items = ([update(self.table, control, changes)] if changes else
-                 [{'ConditionCheck': {'TableName': self.table, 'Key': {k: control[k] for k in ('PK', 'SK')},
-                                       **condition(control, RELEASE_FIELDS)}}])
+        def guarded_change(table, item, assignments, absent):
+            if assignments:
+                return update(table, item, assignments)
+            return {'ConditionCheck': {'TableName': table, 'Key': {k: item[k] for k in ('PK', 'SK')},
+                                       **condition(item, absent)}}
+
+        state = control_state(control)
+        config_changes = {}
+        if isinstance(control, SplitControl):
+            config_changes = {k: v for k, v in changes.items() if k in CONFIGURATION_FIELDS}
+            changes = {k: v for k, v in changes.items() if k not in CONFIGURATION_FIELDS}
+        items = [guarded_change(self.table, state, changes, RELEASE_FIELDS)]
+        if isinstance(control, SplitControl):
+            items.append(guarded_change(configuration_table(self.table), control.configuration,
+                                        config_changes, CONFIGURATION_FIELDS))
         if request_changes is None:
             items.append({'ConditionCheck': {'TableName': self.table, 'Key': {k: request[k] for k in ('PK', 'SK')},
                                             **condition(request, {'control_revision', 'control_sha256'})}})

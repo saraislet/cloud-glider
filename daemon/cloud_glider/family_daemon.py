@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from .errors import SafetyViolation, TransientFailure
+from .errors import QUOTA_LIMITED, SafetyViolation, TransientFailure
 from .inherited import child_paths, digest, specification, validate
 from .timing import emit
 
@@ -110,11 +110,25 @@ class FamilyDaemon:
                 self.gateway.stop_node(path)
                 self.cancelled_paths.add(path)
 
+    def terminate_quota_limited_self(self, node):
+        self.stop_children()
+        self.gateway.terminate_quota_limited_self(node)
+        return QUOTA_LIMITED
+
     def cycle(self):
-        if self.monitor.tick():
+        stopped = self.monitor.tick()
+        try:
+            node = self.gateway.read_node(self.config.node_path)
+        except TransientFailure:
+            if stopped:
+                self.stop_children()
+            raise
+        # Resume a durable self-termination intent even after STOP or a restart.
+        if node.get("status") == QUOTA_LIMITED:
+            return self.terminate_quota_limited_self(node)
+        if stopped:
             self.stop_children()
             return "STOPPED"
-        node = self.gateway.read_node(self.config.node_path)
         if node.get("status") == "RETIRING":
             self.gateway.retire_self()
             return "RETIRING"
@@ -147,14 +161,24 @@ class FamilyDaemon:
         if not self.propagation_recorded and self.clock() - self.wait_started >= self.settings["readiness_timeout_seconds"]:
             raise SafetyViolation("CONTINUATION_LAUNCH_TIMEOUT", "real continuation was not proven; preserve predecessor")
         # Separate child submissions can overlap; no global owner/capacity lock.
-        with ThreadPoolExecutor(max_workers=len(self.children)) as workers:
-            futures = []
-            for path in self.children:
-                if self.monitor.tick():
-                    self.stop_children()
-                    return "STOPPED"
-                futures.append(workers.submit(self.gateway.launch_child, self.spec(path)))
-            instances = [future.result() for future in futures]
+        try:
+            with ThreadPoolExecutor(max_workers=len(self.children)) as workers:
+                futures = []
+                for path in self.children:
+                    if self.monitor.tick():
+                        self.stop_children()
+                        break
+                    futures.append(workers.submit(self.gateway.launch_child, self.spec(path)))
+                instances = [future.result() for future in futures]
+        except TransientFailure:
+            # The executor has drained any in-flight sibling. A sibling's
+            # transient error can be observed before the quota rejection.
+            node = self.gateway.read_node(self.config.node_path)
+            if node.get("status") == QUOTA_LIMITED:
+                return self.terminate_quota_limited_self(node)
+            raise
+        if len(instances) != len(self.children):
+            return "STOPPED"
         if not self.propagation_recorded:
             if self.monitor.tick():
                 self.stop_children()
@@ -211,7 +235,7 @@ class FamilyDaemon:
                         "instance_id": self.config.instance_id, "result": result,
                         "duration_seconds": round(time.monotonic() - started, 6)}, sort_keys=True))
                     failures = 0
-                    if result in ("RETIRING", "STOPPED"):
+                    if result in ("RETIRING", "STOPPED", QUOTA_LIMITED):
                         if result == "STOPPED":
                             self.logger("Family stopped: " + str(getattr(self.monitor, "reason", "persisted/operator stop")))
                         # Finish the process normally so the entrypoint drains

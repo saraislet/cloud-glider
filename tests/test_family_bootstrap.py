@@ -49,7 +49,8 @@ class FamilyBootstrapTests(unittest.TestCase):
         fixture.request.pop('control_sha256')
         fixture.request['control_revision'] = fixture.control['release_revision']
         chain = controller.inherited_envelope(fixture.control, '1', True)
-        fixture.control.update(binary_fanout_enabled={"BOOL": True}, max_generation={"N": "2"})
+        fixture.control.update(binary_fanout_enabled={"BOOL": True}, max_generation={"N": "2"},
+                               max_live_generations={"N": "-1"})
         self.assertEqual(controller.fingerprint(fixture.control), digest)
         fixture.submit('start_requested')
         self.assertEqual(fixture.control['operation_status'], {"S": "SUBMITTED"})
@@ -58,6 +59,8 @@ class FamilyBootstrapTests(unittest.TestCase):
         envelope = config['inherited_configuration']
         self.assertTrue(envelope['settings']['binary_fanout_enabled'])
         self.assertEqual(envelope['settings']['max_generation'], 2)
+        self.assertEqual(envelope['settings']['max_live_generations'], -1)
+        self.assertEqual(fixture.request['cycle_control']['M']['max_live_generations'], {"N": "-1"})
         self.assertNotEqual(envelope['sha256'], chain['sha256'])
         self.assertEqual(envelope['sha256'], fixture.request['cycle_configuration_sha256']['S'])
 
@@ -86,6 +89,56 @@ class FamilyBootstrapTests(unittest.TestCase):
             changed[name] = value
             with self.assertRaises(RuntimeError):
                 test_cleanup.controller.inherited_envelope(changed, "1", True)
+
+    def test_unlimited_limit_requires_binary_mode(self):
+        fixture = self.fixture()
+        fixture.control.update(binary_fanout_enabled={"BOOL": False}, max_live_generations={"N": "-1"})
+        with self.assertRaisesRegex(RuntimeError, "live generation limit"):
+            test_cleanup.controller.inherited_envelope(fixture.control, "1", True)
+
+    def test_invalid_live_generation_limit_rejects_start_and_allows_corrected_request(self):
+        fixture = self.fixture()
+        controller = test_cleanup.controller
+        fixture.control.update(max_live_generations={'N': '2'}, start_requested={'BOOL': True},
+                               cycle_initialized={'BOOL': True}, command_sequence={'N': '155'},
+                               last_result_sequence={'N': '155'}, operation_status={'S': 'COMPLETE'},
+                               last_result={'S': 'Cleanup complete. Ready for another start.'})
+        fixture.request['cleanup_status'] = {'S': 'COMPLETE'}
+        previous_request = copy.deepcopy(fixture.request)
+        event = copy.deepcopy(fixture.control)
+
+        controller.run_operator(fixture.ddb, fixture.s3, fixture.ec2, fixture.env, event)
+
+        self.assertEqual(fixture.control['start_requested'], {'BOOL': False})
+        self.assertEqual(fixture.control['command_sequence'], {'N': '156'})
+        self.assertEqual(fixture.control['last_result_sequence'], {'N': '156'})
+        self.assertEqual(fixture.control['operation_status'], {'S': 'REJECTED'})
+        self.assertEqual(fixture.control['last_result'], {
+            'S': 'Start rejected: Inherited live generation limit (max_live_generations) must be 3, or -1 for unlimited binary fan-out'})
+        self.assertEqual(fixture.control['cycle_initialized'], {'BOOL': True})
+        self.assertEqual(fixture.request, previous_request)
+        self.assertNotIn(('LOCK', 'PROVISIONING'), fixture.ddb.items)
+        fixture.ec2.run_instances.assert_not_called()
+
+        fixture.control.update(max_live_generations={'N': '3'}, start_requested={'BOOL': True})
+        controller.run_operator(fixture.ddb, fixture.s3, fixture.ec2, fixture.env, event)
+        self.assertEqual(fixture.control['start_requested'], {'BOOL': True})
+        self.assertEqual(fixture.control['command_sequence'], {'N': '156'})
+        fixture.ec2.run_instances.assert_not_called()
+
+        fixture.submit('start_requested')
+        self.assertEqual(fixture.control['command_sequence'], {'N': '157'})
+        self.assertEqual(fixture.control['operation_status'], {'S': 'SUBMITTED'})
+        fixture.ec2.run_instances.assert_called_once()
+
+    def test_missing_inherited_setting_names_the_configuration_key(self):
+        fixture = self.fixture()
+        fixture.control.pop('readiness_poll_seconds')
+        fixture.submit('start_requested')
+        self.assertEqual(fixture.control['operation_status'], {'S': 'REJECTED'})
+        self.assertIn("'readiness_poll_seconds' is missing", fixture.control['last_result']['S'])
+        self.assertEqual(fixture.request['propagation_enabled'], {'BOOL': False})
+        fixture.ec2.run_instances.assert_not_called()
 
     def test_operator_start_delivers_pinned_envelope_to_seed_parameters(self):
         fixture = self.fixture()

@@ -1015,7 +1015,10 @@
                 },
                 {
                   "Effect": "Allow",
-                  "Action": "dynamodb:GetItem",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:ConditionCheckItem"
+                  ],
                   "Resource": {
                     "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/cloud-glider-${Environment}-state"
                   },
@@ -1100,24 +1103,6 @@
                   "Action": "dynamodb:Scan",
                   "Resource": {
                     "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/cloud-glider-${Environment}-generations"
-                  }
-                },
-                {
-                  "Effect": "Allow",
-                  "Action": "dynamodb:ConditionCheckItem",
-                  "Resource": {
-                    "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/cloud-glider-${Environment}-state"
-                  },
-                  "Condition": {
-                    "ForAllValues:StringEquals": {
-                      "dynamodb:LeadingKeys": [
-                        "CONTROL",
-                        "CURRENT",
-                        "HOLD",
-                        "BOOTSTRAP",
-                        "LOCK"
-                      ]
-                    }
                   }
                 },
                 {
@@ -1339,6 +1324,24 @@
                   "Action": "ec2:RunInstances",
                   "Resource": {
                     "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${AllowedLaunchTemplateId}"
+                  }
+                },
+                {
+                  "Sid": "ReadApprovedConfiguration",
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:ConditionCheckItem"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/cloud-glider-${Environment}-configuration"
+                  },
+                  "Condition": {
+                    "ForAllValues:StringEquals": {
+                      "dynamodb:LeadingKeys": [
+                        "CONFIG"
+                      ]
+                    }
                   }
                 }
               ]

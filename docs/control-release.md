@@ -25,7 +25,9 @@ requests START or enables propagation.
 
 ## Authoritative record
 
-`cloud-glider-sandbox-state`, `PK=CONTROL`, `SK=GLOBAL` owns:
+After the [configuration cutover](decisions/0033-separate-configuration-table.md),
+`cloud-glider-sandbox-configuration`, `PK=CONFIG`, `SK=GLOBAL` owns these
+fields. Before cutover they are read from `CONTROL/GLOBAL` in the state table.
 
 - `approved_image_id`: approved AMI for all four stacks.
 - Existing `daemon_artifact_*`, `template_s3_*`, `template_sha256`,
@@ -38,7 +40,10 @@ requests START or enables propagation.
 - `control_sha256`: artifact approval fingerprint covering only `approved_image_id`
   and the daemon artifact bucket, key, S3 version ID and SHA-256 digest. Run settings,
   template pins, release metadata and operational fields are excluded.
-- `release_status`: `UPDATING` or `READY`; `release_token` fences the release owner.
+
+CONTROL owns `release_status` (`UPDATING` or `READY`) and `release_token`, which
+fences the release owner. Published release manifests are stored in the existing
+audit table at `AUDIT#RELEASE/MANIFEST#<release-id>`.
 
 BOOTSTRAP owns lifecycle state and `control_revision`, a reference to
 CONTROL's `release_revision`. It no longer owns a separate `control_sha256` for
