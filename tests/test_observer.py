@@ -151,6 +151,31 @@ class ObserverTests(unittest.TestCase):
         obs.shards={};obs.watermarks={};obs.stop=threading.Event()
         obs.status={'state':'starting','tables':{},'warnings':[]}
         return obs
+    def test_backlog_archives_without_reprojecting_and_preserves_checkpoint(self):
+        obs = self.make_observer()
+        obs.shards = {('arn', 's'): ('t', 'iterator')}
+        obs.watermarks = {'t': 200}
+        records = [
+            {'eventID': str(sequence), 'dynamodb': {
+                'ApproximateCreationDateTime': dt.datetime.fromtimestamp(100, dt.timezone.utc),
+                'SequenceNumber': str(sequence),
+            }}
+            for sequence in range(1000)
+        ]
+        obs.streams.get_records.return_value = {'Records': records, 'NextShardIterator': 'next'}
+        obs.store.recover_history = Mock(return_value=0)
+        self.assertFalse(obs.poll())
+        obs.streams.get_records.assert_called_once_with(ShardIterator='iterator', Limit=1000)
+        self.assertEqual(obs.store.checkpoint('arn', 's'), ('999', 0))
+        self.assertEqual(obs.store.db.execute('SELECT COUNT(*) FROM raw_events').fetchone()[0], 1000)
+        obs.store.recover_history.assert_not_called()
+        obs.streams.get_records.return_value = {'Records': []}
+        self.assertTrue(obs.poll(), 'closing a parent requests fresh discovery')
+        obs.streams.get_records.return_value = {'Records': [], 'NextShardIterator': 'child-next'}
+        obs.shards = {('arn', 'child'): ('t', 'child')}
+        self.assertFalse(obs.poll())
+        obs.store.recover_history.assert_called_once_with('r')
+
     def test_epoch_zero(self):
         self.assertEqual(iso(0),'1970-01-01T00:00:00+00:00')
     def test_delayed_duplicate_preserves_latest_state_and_checkpoint(self):
@@ -233,6 +258,16 @@ class FamilyProjectionTests(unittest.TestCase):
                 dict(PK='GEN#r0', SK='STATE',request_id='1',instance_id='i-child',configuration_sha256='digest',node_path='r0',generation='000001',predecessor_instance_id='i-root',daemon_live=True,ready_at=105,first_ready_at=101,continuation='DRY_RUN_PASSED'),
                 dict(PK='GEN#r0',SK='RESOURCE#i-child',request_id='1',instance_id='i-child'),
                 dict(PK='EC2',SK='i-child',instance_id='i-child',ec2_state='running',launch_at=iso(90))]
+    def test_accepted_resource_visible_before_daemon_records(self):
+        resource = {**self.rows()[2], 'client_token': 'token',
+                    'launch_template_id': 'lt-test', 'launch_template_version': '1'}
+        observation, = project([resource], 'us-west-2')
+        self.assertEqual(observation['state'], 'BOOTING')
+        self.assertEqual(observation['generation'], 1)
+        self.assertIsNone(observation['source_ready_at'])
+        observation, = project(self.rows()[:2] + [resource], 'us-west-2')
+        self.assertEqual(observation['state'], 'READY')
+
     def test_family_join_order_readiness_and_source_timing(self):
         import itertools
         for rows in itertools.permutations(self.rows()):

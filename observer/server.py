@@ -20,6 +20,7 @@ from observer.history import archived_summaries
 
 LOG = logging.getLogger(__name__)
 STATIC = Path(__file__).with_name('static')
+STREAM_PAGE_SIZE = 1000
 
 def iso(epoch=None):
     return dt.datetime.fromtimestamp(time.time() if epoch is None else epoch, dt.timezone.utc).isoformat()
@@ -47,7 +48,16 @@ def project(rows, region):
         node, proof = records.get('NODE', {}), records.get('STATE', {})
         identity = node.get('instance_id') or proof.get('instance_id')
         if not identity:
-            continue
+            resources = [
+                resource for sort_key, resource in records.items()
+                if resource.get('instance_id') and sort_key == 'RESOURCE#' + resource['instance_id']
+                and resource.get('client_token') and resource.get('launch_template_id')
+                and resource.get('launch_template_version') and cycle is not None
+            ]
+            if len(resources) != 1:
+                continue
+            node = {**resources[0], 'status': 'LAUNCH_ACCEPTED'}
+            identity = node['instance_id']
         valid_proof = (proof.get('instance_id') == identity and proof.get('request_id') == cycle
                        and proof.get('configuration_sha256') == node.get('configuration_sha256')
                        and proof.get('node_path') == path and proof.get('daemon_live') is True
@@ -168,9 +178,14 @@ class Store:
                     self.db.execute('DELETE FROM records WHERE source=? AND pk=? AND sk=?',(source,pk,sk))
                 else:
                     self.db.execute('INSERT OR REPLACE INTO records VALUES (?,?,?,?)',(source,pk,sk,json.dumps(value)))
+            if not changes and not replace:
+                if checkpoint:
+                    self.db.execute('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?)', checkpoint)
+                return
             rows = [json.loads(r[0]) for r in self.db.execute('SELECT data FROM records')]
+            projected = project(rows, region)
             prior = {r[0]:json.loads(r[1]) for r in self.db.execute('SELECT id,data FROM nodes')}
-            for e in project(rows,region):
+            for e in projected:
                 old = prior.get(e['instance_id'])
                 if old and old['state'] == 'TERMINATED':
                     e['state'] = 'TERMINATED'  # Exact instance identities never become live again.
@@ -196,7 +211,7 @@ class Store:
                 self.db.execute('INSERT OR IGNORE INTO events(uid,at,data) VALUES (?,?,?)',(e['event_id'],time.time(),json.dumps(e)))
                 self.db.execute('INSERT OR REPLACE INTO nodes VALUES (?,?)',(e['instance_id'],json.dumps(e)))
             # Deleted DynamoDB records remain in history, with explicitly unknown physical state.
-            present = {e['instance_id'] for e in project(rows, region)}
+            present = {e['instance_id'] for e in projected}
             for identity, old in prior.items():
                 if identity not in present and not old.get('record_removed'):
                     e = {**old, 'record_removed':True, 'state':old['state'] if old['state']=='TERMINATED' else 'WAITING', 'timestamp':iso(), 'event_id':uid+':removed:'+identity}
@@ -204,6 +219,17 @@ class Store:
                     self.db.execute('UPDATE nodes SET data=? WHERE id=?',(json.dumps(e),identity))
             if checkpoint:
                 self.db.execute('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?)',checkpoint)
+    def archive_stream_page(self, arn, shard, records):
+        """Commit discarded pre-snapshot images and their checkpoint together."""
+        with self.lock, self.db:
+            for record in records:
+                uid = arn + ':' + record['eventID']
+                inserted = self.db.execute('INSERT OR IGNORE INTO raw_events VALUES (?,?)',
+                                           (uid, json.dumps(record, default=str)))
+                if inserted.rowcount:
+                    self.db.execute('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?)',
+                                    (arn, shard, record['dynamodb']['SequenceNumber'], 0))
+
     def recover_history(self, region):
         """Restore archived summaries; never replace normal live observations."""
         with self.lock, self.db:
@@ -249,6 +275,7 @@ class Observer:
         self.status = {'state':'paused','tables':{},'warnings':[]}
         self.shards = {}
         self.watermarks = {}
+        self.history_pending = False
     def scan(self, table):
         start = time.time()
         rows = []
@@ -284,10 +311,10 @@ class Observer:
                 iterator = self.streams.get_shard_iterator(**args)['ShardIterator']
             self.shards[key] = (table,iterator)
     def poll(self):
-        historical = False
+        historical = backlog = shard_closed = False
         for (arn,sid),(table,iterator) in list(self.shards.items()):
             try:
-                response = self.streams.get_records(ShardIterator=iterator,Limit=100)
+                response = self.streams.get_records(ShardIterator=iterator,Limit=STREAM_PAGE_SIZE)
             except ClientError as exc:
                 if exc.response['Error']['Code']=='AccessDeniedException':
                     self.status['tables'][table]='snapshot polling (stream access denied)'
@@ -304,15 +331,26 @@ class Observer:
             if not any('stream access denied' in mode for mode in self.status['tables'].values()):
                 self.status['warnings']=[w for w in self.status['warnings'] if not w.startswith('Stream read permission missing:')]
             records=response.get('Records',[])
+            archived = []
             for record in records:
-                data=record['dynamodb'];at=data.get('ApproximateCreationDateTime')
-                # Archive pre-snapshot changes without letting them regress current state.
-                fresh = at is None or at.timestamp() >= self.watermarks.get(table,0)
-                historical = historical or not fresh
-                keys=decode(data['Keys']);image=decode(data['NewImage']) if 'NewImage' in data else None
-                self.store.update(table,[(keys,image)] if fresh else [],self.region,arn+':'+record['eventID'],raw=record,
-                                  checkpoint=(arn,sid,data['SequenceNumber'],0))
+                data = record['dynamodb']
+                at = data.get('ApproximateCreationDateTime')
+                if at is not None and at.timestamp() < self.watermarks.get(table, 0):
+                    archived.append(record)
+                    continue
+                if archived:
+                    self.store.archive_stream_page(arn, sid, archived)
+                    historical = True
+                    archived.clear()
+                keys = decode(data['Keys'])
+                image = decode(data['NewImage']) if 'NewImage' in data else None
+                self.store.update(table, [(keys, image)], self.region, arn + ':' + record['eventID'],
+                                  raw=record, checkpoint=(arn, sid, data['SequenceNumber'], 0))
+            if archived:
+                self.store.archive_stream_page(arn, sid, archived)
+                historical = True
             next_iterator=response.get('NextShardIterator')
+            backlog = backlog or len(records) == STREAM_PAGE_SIZE
             if not records and self.store.checkpoint(arn,sid) is None:
                 with self.store.lock,self.store.db:
                     self.store.db.execute('INSERT OR IGNORE INTO checkpoints VALUES (?,?,NULL,0)',(arn,sid))
@@ -323,13 +361,17 @@ class Observer:
                 with self.store.lock,self.store.db:
                     self.store.db.execute('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,1)',(arn,sid,cp[0] if cp else None))
                 del self.shards[(arn,sid)]
-        if historical:
+                shard_closed = True
+        self.history_pending = historical or getattr(self, 'history_pending', False)
+        if self.history_pending and not (backlog or shard_closed):
             recovered = self.store.recover_history(self.region)
             self.status['history_recovered'] = self.status.get('history_recovered',0) + recovered
+            self.history_pending = False
+        return shard_closed
     def reconcile_instances(self):
         with self.store.lock:
             rows = [json.loads(r[0]) for r in self.store.db.execute('SELECT data FROM records')]
-        ids = sorted({r['instance_id'] for r in rows if r.get('instance_id') and r.get('generation') is not None})
+        ids = sorted({node['aws_instance_id'] for node in project(rows, self.region)})
         if not ids: return
         changes = []
         for offset in range(0,len(ids),100):
@@ -378,7 +420,8 @@ class Observer:
                             interval=30 if self.status['tables'].get(table,'').startswith('stream') else 5
                             if now-last_scan.get(table,0)>interval:
                                 self.scan(table);last_scan[table]=now
-                        self.poll()
+                        if self.poll():
+                            last_discover = 0  # A drained parent may have readable child shards now.
                         if now-last_ec2 > 5:
                             self.reconcile_instances();last_ec2=now
                         self.status.update(state='connected',last_success=iso(),error=None)
